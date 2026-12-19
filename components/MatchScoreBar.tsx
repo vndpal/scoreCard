@@ -1,10 +1,11 @@
-import { View, Text, StyleSheet, Dimensions } from "react-native";
+import React from "react";
+import { View, Text, StyleSheet } from "react-native";
 import { match } from "@/types/match";
 import { currentTotalScore } from "@/types/currentTotalScore";
 import { useAppContext } from "@/context/AppContext";
 import { getMatchResultText } from "@/utils/getMatchResultText";
-
-const windowWidth = Dimensions.get("window").width;
+import { useScreenScale } from "@/hooks/useScreenScale";
+import { scaleStyleSheet, SPACING_KEYS } from "@/utils/scaleStyleSheet";
 
 const MatchScoreBar = ({
   match,
@@ -16,6 +17,12 @@ const MatchScoreBar = ({
   finalSecondInningsScore: currentTotalScore;
 }) => {
   const { currentTheme } = useAppContext();
+  const { width: screenWidth, scale } = useScreenScale();
+  // Only the bar's padding tightens on short screens.
+  const styles = React.useMemo(
+    () => scaleStyleSheet(baseStyles, scale, SPACING_KEYS),
+    [scale]
+  );
 
   const calculateRequiredRate = () => {
     const runsNeeded =
@@ -34,7 +41,9 @@ const MatchScoreBar = ({
   const themeStyles = currentTheme === "dark" ? darkStyles : lightStyles;
 
   return (
-    <View style={[styles.statusBar, themeStyles.statusBar]}>
+    <View
+      style={[styles.statusBar, { width: screenWidth }, themeStyles.statusBar]}
+    >
       {match.status === "completed" ? (
         <Text style={[styles.resultText, themeStyles.resultText]}>
           {getMatchResultText(
@@ -80,14 +89,13 @@ const MatchScoreBar = ({
 
 export default MatchScoreBar;
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   statusBar: {
     flexDirection: "row",
     justifyContent: "center",
     alignItems: "center",
     paddingVertical: 10,
     paddingHorizontal: 16,
-    width: windowWidth,
     borderBottomWidth: 0.5,
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.15,

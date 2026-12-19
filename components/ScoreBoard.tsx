@@ -3,6 +3,8 @@ import { scorePerInning } from "@/types/scorePerInnig";
 import React from "react";
 import { View, Text, StyleSheet, ScrollView } from "react-native";
 import { useAppContext } from "@/context/AppContext";
+import { useScreenScale } from "@/hooks/useScreenScale";
+import { scaleStyleSheet, SPACING_KEYS } from "@/utils/scaleStyleSheet";
 
 const ScoreBoard = ({
   totalScore,
@@ -28,6 +30,13 @@ const ScoreBoard = ({
 }) => {
   const { currentTheme } = useAppContext();
   const themeStyles = currentTheme === "dark" ? darkStyles : lightStyles;
+  const { scale } = useScreenScale();
+  // On short screens tighten the spacing and the big total; the small ball
+  // and label text stays as is so it remains readable.
+  const styles = React.useMemo(() => {
+    const spaced = scaleStyleSheet(baseStyles, scale, SPACING_KEYS);
+    return { ...spaced, ...scaleStyleSheet({ scoreText: spaced.scoreText }, scale, ["fontSize"]) };
+  }, [scale]);
 
   return (
     <View style={[styles.container, themeStyles.container]}>
@@ -205,7 +214,7 @@ const ScoreBoard = ({
   );
 };
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   container: {
     flexDirection: "row",
     justifyContent: "space-between",

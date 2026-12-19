@@ -1,4 +1,11 @@
-import { StyleSheet, View, TouchableOpacity, Text, Alert } from "react-native";
+import {
+  StyleSheet,
+  View,
+  TouchableOpacity,
+  Text,
+  Alert,
+  LayoutChangeEvent,
+} from "react-native";
 import ScoreBoard from "@/components/ScoreBoard";
 import { useEffect, useRef, useState } from "react";
 import { scorePerBall } from "@/types/scorePerBall";
@@ -11,7 +18,7 @@ import React from "react";
 import { Icon } from "react-native-elements";
 import { STORAGE_ITEMS } from "@/constants/StorageItems";
 import { currentTotalScore } from "@/types/currentTotalScore";
-import { Dimensions } from "react-native";
+import { useScreenScale } from "@/hooks/useScreenScale";
 import MatchScoreBar from "@/components/MatchScoreBar";
 import PickPlayer from "@/components/PickPlayer";
 import { player } from "@/types/player";
@@ -79,6 +86,9 @@ export default function ScorecardTab() {
 
 function HomeScreen() {
   const router = useRouter();
+  const { width: screenWidth, scale: screenScale } = useScreenScale();
+  // Height of the free area between the scoreboard and the scoring controls.
+  const [entryAreaHeight, setEntryAreaHeight] = useState<number | null>(null);
 
   const [run, setRun] = useState(0);
   const [isDeclared, setIsDeclared] = useState(false);
@@ -1548,9 +1558,36 @@ function HomeScreen() {
     router.push("/createMatch");
   };
 
+  const handleEntryAreaLayout = (event: LayoutChangeEvent) => {
+    const { height } = event.nativeEvent.layout;
+    setEntryAreaHeight((previous) =>
+      previous !== null && Math.abs(previous - height) < 1 ? previous : height
+    );
+  };
+
+  // The round button fills the free space, but never grows past its original
+  // 60% of screen width or shrinks below 40% of it. Its text scales with it.
+  const maxEntryButtonSize = screenWidth * 0.6;
+  const minEntryButtonSize = screenWidth * 0.4;
+  const entryButtonSize =
+    entryAreaHeight === null
+      ? maxEntryButtonSize
+      : Math.min(
+          maxEntryButtonSize,
+          Math.max(minEntryButtonSize, entryAreaHeight - ENTRY_BUTTON_MARGIN * 2)
+        );
+  const entryButtonScale = entryButtonSize / maxEntryButtonSize;
+
   return (
     <View style={styles.container}>
-      <View style={styles.scoreBoardcontainer}>
+      <View
+        style={[
+          styles.scoreBoardcontainer,
+          // Top padding keeps clear of the status bar; only the gap below
+          // the scoreboard shrinks on short screens.
+          { paddingBottom: 35 * (2 * screenScale - 1) },
+        ]}
+      >
         <ScoreBoard
           totalScore={finalFirstInningsScore.totalRuns}
           wickets={finalFirstInningsScore.totalWickets}
@@ -1595,20 +1632,26 @@ function HomeScreen() {
           ""
         )}
       </View>
-      <View
-        style={{
-          flex:
-            match.status === "live" || match.status === "noResult" ? 0.6 : 0.1,
-        }}
-      ></View>
-      <View style={styles.subContainer}>
+      {/* Takes all the space between the scoreboard and the controls. Its
+          measured height decides how big the round entry button can be, so
+          on short phones the button shrinks instead of sliding down onto the
+          run buttons. */}
+      <View style={styles.entryArea} onLayout={handleEntryAreaLayout}>
         {match.status === "live" || match.status === "noResult" ? (
           <TouchableOpacity
             disabled={isEntryButtonDisabled}
             style={[
               styles.ConfirmationButton,
+              {
+                width: entryButtonSize,
+                height: entryButtonSize,
+                borderRadius: entryButtonSize / 2,
+              },
               themeStyles.ConfirmationButton,
               isEntryButtonDisabled && themeStyles.entryButtonDisabled,
+              // Hidden for the first frame, until the free space is measured,
+              // so it never flashes at full size on a small screen.
+              entryAreaHeight === null && { opacity: 0 },
             ]}
             onPress={handleSubmit}
           >
@@ -1618,8 +1661,11 @@ function HomeScreen() {
                   <Text
                     style={[
                       styles.confirmationText,
-                      isWicket && { fontSize: 30 },
+                      { fontSize: 50 * entryButtonScale },
+                      isWicket && { fontSize: 30 * entryButtonScale },
                     ]}
+                    numberOfLines={3}
+                    adjustsFontSizeToFit
                   >
                     {isNoBall ? "NB + " : isWideBall ? "WD + " : ""}
                     {isWicket
@@ -1629,17 +1675,38 @@ function HomeScreen() {
                   </Text>
                 ) : (
                   <View style={styles.pickPlayerContainer}>
-                    <Text style={styles.pickPlayerText}>Select Batsman</Text>
+                    <Text
+                      style={[
+                        styles.pickPlayerText,
+                        { fontSize: 48 * entryButtonScale },
+                      ]}
+                    >
+                      Select Batsman
+                    </Text>
                   </View>
                 )
               ) : (
                 <View style={styles.pickPlayerContainer}>
-                  <Text style={styles.pickPlayerText}>Select Batsman</Text>
+                  <Text
+                    style={[
+                      styles.pickPlayerText,
+                      { fontSize: 48 * entryButtonScale },
+                    ]}
+                  >
+                    Select Batsman
+                  </Text>
                 </View>
               )
             ) : (
               <View style={styles.pickPlayerContainer}>
-                <Text style={styles.pickPlayerText}>Select Bowler</Text>
+                <Text
+                  style={[
+                    styles.pickPlayerText,
+                    { fontSize: 48 * entryButtonScale },
+                  ]}
+                >
+                  Select Bowler
+                </Text>
               </View>
             )}
           </TouchableOpacity>
@@ -1667,13 +1734,7 @@ function HomeScreen() {
           </View>
         )}
       </View>
-      <View
-        style={{
-          flex:
-            match.status === "live" || match.status === "noResult" ? 0.15 : 0.3,
-        }}
-      ></View>
-      <View style={styles.subContainer}>
+      <View style={styles.controlsContainer}>
         <ScoringControls
           possibleRuns={possibleRuns}
           run={run}
@@ -1740,8 +1801,7 @@ function HomeScreen() {
   );
 }
 
-const windowWidth = Dimensions.get("window").width;
-const windowHeight = Dimensions.get("window").height;
+const ENTRY_BUTTON_MARGIN = 5;
 
 const styles = StyleSheet.create({
   container: {
@@ -1758,20 +1818,9 @@ const styles = StyleSheet.create({
     fontSize: 50,
     color: "red",
   },
-  bubbleButtonDisabled: {
-    margin: 5,
-    width: windowWidth * 0.15,
-    height: windowWidth * 0.15,
-    borderRadius: windowWidth * 0.1,
-    backgroundColor: "gray",
-    justifyContent: "center",
-    alignItems: "center",
-  },
   ConfirmationButton: {
-    margin: 5,
-    width: windowWidth * 0.6,
-    height: windowWidth * 0.6,
-    borderRadius: windowWidth * 0.6,
+    // Width, height and borderRadius are set inline from the measured space.
+    margin: ENTRY_BUTTON_MARGIN,
     backgroundColor: "#ddd",
     justifyContent: "center",
     alignItems: "center",
@@ -1799,11 +1848,18 @@ const styles = StyleSheet.create({
   scoreBoardcontainer: {
     justifyContent: "flex-start",
     alignItems: "center",
-    paddingVertical: 35,
+    paddingTop: 35,
   },
-  subContainer: {
+  entryArea: {
     flex: 1,
+    minHeight: 0,
+    width: "100%",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  controlsContainer: {
     justifyContent: "flex-end",
+    paddingBottom: 4,
   },
   pickPlayerContainer: {
     flexDirection: "column",
@@ -1824,7 +1880,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
     width: "100%",
-    marginTop: 50,
+    paddingVertical: 8,
   },
 });
 

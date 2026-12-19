@@ -1,15 +1,18 @@
+import React from "react";
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
-  Dimensions,
   ActivityIndicator,
+  ScrollView,
 } from "react-native";
 import { MaterialIcons } from "@expo/vector-icons";
 import { useAppContext } from "@/context/AppContext";
 import { playerStats } from "@/types/playerStats";
 import Loader from "./Loader";
+import { useScreenScale } from "@/hooks/useScreenScale";
+import { scaleStyleSheet } from "@/utils/scaleStyleSheet";
 
 interface MatchResultProps {
   winner: string;
@@ -28,15 +31,28 @@ const MatchResult = ({
 }: MatchResultProps) => {
   const { currentTheme } = useAppContext();
   const themeStyles = currentTheme === "dark" ? darkStyles : lightStyles;
+  const { width: screenWidth, scale } = useScreenScale();
+  // Text and spacing shrink on short screens; unchanged on regular phones.
+  const styles = React.useMemo(() => scaleStyleSheet(baseStyles, scale), [scale]);
+  const iconSize = (size: number) => Math.round(size * scale);
 
   return (
-    <View style={[styles.card, themeStyles.card]}>
+    <View
+      style={[styles.card, { width: screenWidth * 0.9 }, themeStyles.card]}
+    >
+      {/* Scrolls only if the card is still taller than the space it gets */}
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+        bounces={false}
+      >
       {/* Match Details */}
       <View style={styles.resultContainer}>
         <View style={styles.winnerContainer}>
           <MaterialIcons
             name="emoji-events"
-            size={28}
+            size={iconSize(28)}
             color="#FFD700"
             style={{ marginTop: -7 }}
           />
@@ -54,7 +70,7 @@ const MatchResult = ({
         <View style={[styles.statsCard, themeStyles.statsCard]}>
           {/* Header with MVP */}
           <View style={styles.statsHeader}>
-            <MaterialIcons name="stars" size={20} color="#FFD700" />
+            <MaterialIcons name="stars" size={iconSize(20)} color="#FFD700" />
             <Text style={[styles.mvpName, themeStyles.mvpName]}>
               {playerStats?.name}
             </Text>
@@ -141,25 +157,33 @@ const MatchResult = ({
           Start new match
         </Text>
       </TouchableOpacity>
+      </ScrollView>
     </View>
   );
 };
 
-const windowWidth = Dimensions.get("window").width;
-const windowHeight = Dimensions.get("window").height;
-
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   card: {
-    width: windowWidth * 0.9,
+    // Width is set inline from the current window width.
     maxWidth: 400,
+    // Never taller than the space between the scoreboard and the controls.
+    maxHeight: "100%",
     borderRadius: 16,
     padding: 16,
-    margin: 16,
+    // No vertical margin, so maxHeight 100% really fits the parent.
+    marginHorizontal: 16,
     alignItems: "center",
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.25,
     shadowRadius: 4,
     elevation: 3,
+  },
+  scroll: {
+    flexGrow: 0,
+    width: "100%",
+  },
+  scrollContent: {
+    alignItems: "center",
   },
   resultContainer: {
     alignItems: "center",

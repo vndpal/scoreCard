@@ -4,12 +4,11 @@ import {
     View,
     TouchableOpacity,
     Text,
-    Dimensions,
 } from "react-native";
 import { Icon } from "react-native-elements";
 import { useAppContext } from "@/context/AppContext";
-
-const windowWidth = Dimensions.get("window").width;
+import { useScreenScale } from "@/hooks/useScreenScale";
+import { scaleStyleSheet, SPACING_KEYS } from "@/utils/scaleStyleSheet";
 
 interface ScoringControlsProps {
     possibleRuns: string[];
@@ -48,6 +47,13 @@ export default function ScoringControls({
 }: ScoringControlsProps) {
     const { currentTheme } = useAppContext();
     const themeStyles = currentTheme === "dark" ? darkStyles : lightStyles;
+    const { width: windowWidth, scale } = useScreenScale();
+    // Button sizes stay the same so they are easy to tap; only the gaps
+    // between them tighten on short screens.
+    const styles = React.useMemo(
+        () => scaleStyleSheet(createStyles(windowWidth), scale, SPACING_KEYS),
+        [windowWidth, scale]
+    );
 
     return (
         <View>
@@ -121,7 +127,7 @@ export default function ScoringControls({
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (windowWidth: number) => StyleSheet.create({
     scoreContainer: {
         flexDirection: "row",
         justifyContent: "center",

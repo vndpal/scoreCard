@@ -19,10 +19,13 @@ import MatchPlayerStatsBar from "@/components/MatchPlayerStatsBar";
 import { playerMatchStats } from "@/types/playerMatchStats";
 import { playerStats } from "@/types/playerStats";
 import { updatePlayerCareerStats } from "@/utils/updatePlayerCareerStats";
+import { setWriteContext } from "@/utils/pendingWrites";
 import { useAppContext } from "@/context/AppContext";
 import { useCelebration } from "@/context/CelebrationContext";
 import { detectCelebrations } from "@/utils/detectCelebrations";
 import { updateManOfTheMatch } from "@/utils/updateManOfTheMatch";
+import { warnIfUnsyncedAtMatchEnd } from "@/utils/warnIfUnsyncedAtMatchEnd";
+import OfflineChip from "@/components/OfflineChip";
 import { matchResult } from "@/types/matchResult";
 import MatchTimer from "@/components/MatchTimer";
 import { Timestamp } from "@react-native-firebase/firestore";
@@ -166,6 +169,10 @@ function HomeScreen() {
   // Guards against a second undo running while one is in flight (stacked
   // confirmation alerts would otherwise undo the same ball twice).
   const undoInProgressRef = useRef(false);
+  // The playerMatchStats document id, captured when the match opens. Without it
+  // every ball had to re-query Firestore just to find the document to write to,
+  // which was the app's only blocking network call while scoring.
+  const playerMatchStatsDocIdRef = useRef<string | null>(null);
   const [possibleRuns, setPossibleRuns] = useState<string[]>([
     "0",
     "1",
@@ -249,6 +256,12 @@ function HomeScreen() {
         }
 
         setMatch(currentMatch);
+        // Labels this match's writes in the unsynced-entry record, so a launch
+        // after an offline day can name the match rather than only count it.
+        setWriteContext(
+          currentMatch.matchId,
+          `${currentMatch.team1Fullname} vs ${currentMatch.team2Fullname}`
+        );
         setManOfTheMatch(currentMatch.manOfTheMatch);
         setIsFirstInning(currentMatch.isFirstInning);
         setTotalScore(team1score);
@@ -454,6 +467,10 @@ function HomeScreen() {
           const latestMatch = await Match.getLatestMatch(club.id);
           if (latestMatch) {
             setMatch(latestMatch);
+            setWriteContext(
+              latestMatch.matchId,
+              `${latestMatch.team1Fullname} vs ${latestMatch.team2Fullname}`
+            );
             await initiatePlayerMatchStats(latestMatch.matchId);
           }
           await setItem(STORAGE_ITEMS.IS_NEW_MATCH, false);
@@ -468,8 +485,26 @@ function HomeScreen() {
       currentMatchId
     );
     if (playerMatchStats) {
+      playerMatchStatsDocIdRef.current = playerMatchStats.id ?? null;
       setPlayerMatchStats(playerMatchStats.playerMatchStats);
     }
+  };
+
+  /**
+   * Fire-and-forget write of the whole stats array. Uses the id captured when the
+   * match opened so there is no network read in the way; falls back to the lookup
+   * only if the id somehow never arrived.
+   */
+  const savePlayerMatchStats = (stats: playerStats[]) => {
+    const docId = playerMatchStatsDocIdRef.current;
+    const write = docId
+      ? PlayerMatchStats.updateById(docId, { playerMatchStats: stats })
+      : PlayerMatchStats.update(match.matchId, { playerMatchStats: stats });
+    // Nothing awaits this, so swallow-and-log rather than leaving an unhandled
+    // rejection. The write itself is already counted for the sync indicator.
+    write.catch((error) =>
+      console.error("Failed to save player match stats", error)
+    );
   };
 
   const clearAllState = () => {
@@ -631,6 +666,9 @@ function HomeScreen() {
     localSecond: currentTotalScore
   ) => {
     // Identical side-effects to the existing second-innings end path.
+    // The match is over and the phone is about to change hands or be put away;
+    // this is the moment unsynced data goes missing.
+    await warnIfUnsyncedAtMatchEnd();
     setMatch({ ...match, winner: winner, status: matchStatus });
     await Match.update(match.matchId, {
       status: matchStatus,
@@ -773,7 +811,15 @@ function HomeScreen() {
       };
 
       if (!match.quickMatch) {
-        await updatePlayerMatchStats(scoreThisBall);
+        // Isolated deliberately: this used to be able to throw and abort the
+        // rest of handleSubmit, so the ball below was never written even though
+        // the on-screen score had already moved. Player stats can be rebuilt
+        // from the balls; a missing ball cannot be rebuilt from anything.
+        try {
+          updatePlayerMatchStats(scoreThisBall);
+        } catch (error) {
+          console.error("Failed to update player match stats", error);
+        }
       }
 
       // Squad-exhaustion check: after this wicket commits (updatePlayerMatchStats
@@ -964,6 +1010,7 @@ function HomeScreen() {
           ) {
             matchStatus = "tied";
           }
+          await warnIfUnsyncedAtMatchEnd();
           setMatch({ ...match, winner: winner, status: matchStatus });
           await Match.update(match.matchId, {
             status: matchStatus,
@@ -1026,6 +1073,7 @@ function HomeScreen() {
         console.log("Second Inning Completed");
         inningsEndedThisBall = true;
         let winner: "team1" | "team2" | undefined = "team2";
+        await warnIfUnsyncedAtMatchEnd();
         setMatch({
           ...match,
           status: "completed",
@@ -1160,7 +1208,7 @@ function HomeScreen() {
     };
   }
 
-  const updatePlayerMatchStats = async (scoreThisBall: scorePerBall) => {
+  const updatePlayerMatchStats = (scoreThisBall: scorePerBall) => {
     const playerMatchStatsLocalState = playerMatchStats;
     if (playerMatchStatsLocalState && playerMatchStatsLocalState.length > 0) {
       const batterIndex = playerMatchStatsLocalState.findIndex(
@@ -1254,9 +1302,7 @@ function HomeScreen() {
 
       setPlayerMatchStats(playerMatchStatsLocalState);
 
-      await PlayerMatchStats.update(match.matchId, {
-        playerMatchStats: playerMatchStatsLocalState,
-      });
+      savePlayerMatchStats(playerMatchStatsLocalState);
 
       //handle swap logic for batters
       let swap = false;
@@ -1293,9 +1339,7 @@ function HomeScreen() {
       postUndoTeam2
     );
     setPlayerMatchStats(rebuilt);
-    await PlayerMatchStats.update(match.matchId, {
-      playerMatchStats: rebuilt,
-    });
+    savePlayerMatchStats(rebuilt);
   };
 
   const handleUndoSubmit = () => {
@@ -1484,9 +1528,7 @@ function HomeScreen() {
       p.playerId == value.id ? { ...p, retired: false } : p
     );
     setPlayerMatchStats(updated);
-    await PlayerMatchStats.update(match.matchId, {
-      playerMatchStats: updated,
-    });
+    savePlayerMatchStats(updated);
   };
 
   const swapBatters = () => {
@@ -1534,9 +1576,7 @@ function HomeScreen() {
               p.playerId == declaredBatter.id ? { ...p, retired: true } : p
             );
             setPlayerMatchStats(updated);
-            await PlayerMatchStats.update(match.matchId, {
-              playerMatchStats: updated,
-            });
+            savePlayerMatchStats(updated);
             handleEditPlayer(playerType);
           },
         },
@@ -1550,6 +1590,9 @@ function HomeScreen() {
 
   return (
     <View style={styles.container}>
+      {/* Floats in the top corner: appearing mid-over must never shift the
+          scoring buttons under the scorer's finger. */}
+      <OfflineChip />
       <View style={styles.scoreBoardcontainer}>
         <ScoreBoard
           totalScore={finalFirstInningsScore.totalRuns}
@@ -1723,6 +1766,7 @@ function HomeScreen() {
               ? x.ballsBowled == 0 && x.overs == 0 && x.extras == 0
               : (x.isOut == false && x.ballsFaced == 0) || x.retired == true;
           })}
+          tournamentId={match.tournamentId}
           onSubmit={handlePlayerPick}
           onDismiss={() => setPickPlayerVisible(false)}
         />

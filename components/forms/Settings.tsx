@@ -17,7 +17,18 @@ import { getItem } from "@/utils/asyncStorage";
 import { STORAGE_ITEMS } from "@/constants/StorageItems";
 import { firestoreService } from "@/firebase/services/firestore";
 import Loader from "../Loader";
-import { toggleCache } from "@/firebase";
+import { waitForPendingWrites } from "@react-native-firebase/firestore";
+import db from "@/firebase";
+import {
+  subscribeToSyncState,
+  SyncState,
+} from "@/firebase/services/firestore";
+import {
+  getReadiness,
+  OfflineReadiness,
+  totalCached,
+  warmOfflineCache,
+} from "@/utils/warmOfflineCache";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { ViewStyle } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -42,7 +53,14 @@ const Settings = () => {
   });
   const [autoUpdate, setAutoUpdate] = useState(false);
   const [showLoader, setShowLoader] = useState(false);
-  const [offlineMode, setOfflineMode] = useState(false);
+  const [warmResult, setWarmResult] = useState<OfflineReadiness | null>(null);
+  const [warming, setWarming] = useState(false);
+  const [syncState, setSyncState] = useState<SyncState>({
+    pending: 0,
+    failed: 0,
+    warned: false,
+  });
+  const [syncing, setSyncing] = useState(false);
   const [celebrations, setCelebrations] = useState(true);
 
   useEffect(() => {
@@ -55,7 +73,6 @@ const Settings = () => {
         minutes: currentSettings?.matchTime?.minutes || 0,
         seconds: currentSettings?.matchTime?.seconds || 0,
       });
-      setOfflineMode(currentSettings.offlineMode);
       setCelebrations(currentSettings.celebrations);
     };
     fetchSettings();
@@ -107,6 +124,83 @@ const Settings = () => {
     setShowLoader(false);
   };
 
+  useEffect(() => {
+    getReadiness().then(setWarmResult);
+    return subscribeToSyncState(setSyncState);
+  }, []);
+
+  const handlePrepareOffline = async () => {
+    setWarming(true);
+    try {
+      const result = await warmOfflineCache(club.id);
+      setWarmResult(result);
+      const verified = result.state === "verified";
+      Alert.alert(
+        verified ? "Ready for offline" : "Not fully ready",
+        verified
+          ? `${totalCached(result)} records saved to this phone. You can now ` +
+              "turn on airplane mode and keep scoring."
+          : result.playersWithoutStats > 0
+          ? `${result.playersWithoutStats} player(s) have no saved records, so ` +
+              "their statistics may not update. Connect to the internet and try " +
+              "again."
+          : "Some data could not be downloaded. Connect to the internet and try " +
+              "again before going offline."
+      );
+    } finally {
+      setWarming(false);
+    }
+  };
+
+  /**
+   * Firestore only uploads while the app is open, so the useful thing here is to
+   * hold the screen until the backlog clears rather than to trigger anything.
+   */
+  const handleSyncNow = async () => {
+    setSyncing(true);
+    try {
+      const done = await Promise.race([
+        waitForPendingWrites(db).then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 30000)),
+      ]).catch(() => false);
+      Alert.alert(
+        done ? "All data synced" : "Still uploading",
+        done
+          ? "Everything on this phone has reached the server."
+          : "The upload has not finished — most likely there is no connection. " +
+              "Your data is safe on this phone; keep the app open once you are " +
+              "back online."
+      );
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const offlineStatusText = () => {
+    if (warming) return "Preparing…";
+    if (!warmResult || warmResult.state === "cold") {
+      return "Not ready — tap to prepare";
+    }
+    const when = new Date(warmResult.at).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    if (warmResult.state === "partial") {
+      return `Incomplete · ${totalCached(warmResult)} records · ${when}`;
+    }
+    return `Ready · ${totalCached(warmResult)} records · saved ${when}`;
+  };
+
+  const syncStatusText = () => {
+    if (syncState.failed > 0) {
+      return `${syncState.failed} entries failed to upload`;
+    }
+    if (syncState.pending > 0) {
+      return `${syncState.pending} entries not yet uploaded`;
+    }
+    return "All data synced";
+  };
+
   const handleSettingChange = async (key: string, value: any) => {
     try {
       await updateSettings({ [key]: value });
@@ -121,10 +215,6 @@ const Settings = () => {
           break;
         case "showMatchTimer":
           setShowMatchTimer(value);
-          break;
-        case "offlineMode":
-          setOfflineMode(value);
-          toggleCache(value);
           break;
         case "autoUpdate":
           setAutoUpdate(value);
@@ -210,6 +300,60 @@ const Settings = () => {
     </View>
   );
 
+  /**
+   * Like SettingItem's button variant, but with a status line under the title —
+   * these rows report state and offer an action, rather than toggling a setting.
+   * The status is the part that grows (record counts, timestamps, "3 entries
+   * failed to upload"), so it wraps in its own column and the button keeps a
+   * fixed width instead of being pushed off the right edge.
+   */
+  const ActionItem = ({
+    title,
+    status,
+    icon,
+    buttonText,
+    onPress,
+    disabled,
+  }: {
+    title: string;
+    status: string;
+    icon: string;
+    buttonText: string;
+    onPress: () => void;
+    disabled?: boolean;
+  }) => (
+    <View style={themeStyles.settingItem}>
+      <View style={themeStyles.settingLeft}>
+        <Ionicons
+          name={icon as any}
+          size={24}
+          color={currentTheme === "dark" ? "#B0B0B0" : "#666"}
+        />
+        <View style={themeStyles.settingTextGroup}>
+          <Text style={[themeStyles.settingTitle, themeStyles.settingTitleTight]}>
+            {title}
+          </Text>
+          <Text style={themeStyles.settingStatus} numberOfLines={2}>
+            {status}
+          </Text>
+        </View>
+      </View>
+      <TouchableOpacity
+        style={[
+          themeStyles.button,
+          themeStyles.actionButton,
+          disabled ? { opacity: 0.6 } : null,
+        ]}
+        onPress={onPress}
+        disabled={disabled}
+      >
+        <Text style={themeStyles.buttonText} numberOfLines={1}>
+          {buttonText}
+        </Text>
+      </TouchableOpacity>
+    </View>
+  );
+
   return (
     <View
       style={[
@@ -226,6 +370,24 @@ const Settings = () => {
           }
           style={themeStyles.card}
         >
+          <ActionItem
+            title="Offline data"
+            status={offlineStatusText()}
+            icon="cloud-download-outline"
+            buttonText={warming ? "Working…" : "Prepare"}
+            onPress={handlePrepareOffline}
+            disabled={warming}
+          />
+          <ActionItem
+            title="Upload"
+            status={syncStatusText()}
+            icon={
+              syncState.pending > 0 ? "cloud-upload-outline" : "cloud-done-outline"
+            }
+            buttonText={syncing ? "Waiting…" : "Sync now"}
+            onPress={handleSyncNow}
+            disabled={syncing || syncState.pending === 0}
+          />
           <SettingItem
             title="Dark Mode"
             icon="moon-outline"
@@ -264,13 +426,6 @@ const Settings = () => {
               </Text>
             </TouchableOpacity>
           )}
-          <SettingItem
-            title="Offline mode"
-            icon={offlineMode ? "cloud-offline-outline" : "wifi-outline"}
-            value={currentSettings.offlineMode}
-            onValueChange={setOfflineMode}
-            settingKey="offlineMode"
-          />
           <SettingItem
             title="Auto Update"
             icon="refresh"
@@ -366,17 +521,40 @@ const darkStyles = StyleSheet.create({
   settingLeft: {
     flexDirection: "row",
     alignItems: "center",
+    // Takes the leftover width so a long title shrinks instead of shoving the
+    // control off the right edge of the card.
+    flex: 1,
+    marginRight: 12,
+  },
+  settingTextGroup: {
+    flex: 1,
+    marginLeft: 12,
   },
   settingTitle: {
     fontSize: 16,
     color: "#FFFFFF",
     marginLeft: 12,
+    flexShrink: 1,
+  },
+  settingTitleTight: {
+    // The text group already carries the gap after the icon.
+    marginLeft: 0,
+  },
+  settingStatus: {
+    fontSize: 13,
+    color: "#B0B0B0",
+    marginTop: 2,
   },
   button: {
     backgroundColor: "#3498db",
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderRadius: 8,
+  },
+  actionButton: {
+    flexShrink: 0,
+    minWidth: 96,
+    alignItems: "center",
   },
   buttonText: {
     color: "#FFFFFF",
@@ -440,17 +618,40 @@ const lightStyles = StyleSheet.create({
   settingLeft: {
     flexDirection: "row",
     alignItems: "center",
+    // Takes the leftover width so a long title shrinks instead of shoving the
+    // control off the right edge of the card.
+    flex: 1,
+    marginRight: 12,
+  },
+  settingTextGroup: {
+    flex: 1,
+    marginLeft: 12,
   },
   settingTitle: {
     fontSize: 16,
     color: "#333333",
     marginLeft: 12,
+    flexShrink: 1,
+  },
+  settingTitleTight: {
+    // The text group already carries the gap after the icon.
+    marginLeft: 0,
+  },
+  settingStatus: {
+    fontSize: 13,
+    color: "#6b7280",
+    marginTop: 2,
   },
   button: {
     backgroundColor: "#3498db",
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderRadius: 8,
+  },
+  actionButton: {
+    flexShrink: 0,
+    minWidth: 96,
+    alignItems: "center",
   },
   buttonText: {
     color: "#FFFFFF",

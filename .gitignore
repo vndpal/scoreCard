@@ -152,3 +152,6 @@ expo-env.d.ts
 
 # Google Play service account key (written from a CI secret; never commit)
 google-play-service-account.json
+
+# VS Code extension packages dropped in the working tree
+*.vsix

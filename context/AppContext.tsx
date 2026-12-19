@@ -7,14 +7,15 @@ interface AppContextType {
   currentTheme: "dark" | "light";
   currentSettings: settings;
   club: Club;
-  updateClub: (club: Club) => void;
+  updateClub: (club: Club) => Promise<void>;
   applySettingsChanges: (settings: settings) => void;
   currentTournament: string;
   updateCurrentTournament: (tournament: string) => void;
   /**
-   * Id of the match that was already live when the app cold-started, or null.
-   * Computed once during launch and never updated — it only decides which
-   * screen the app lands on.
+   * Id of a live match *in the current club*, or null. Resolved during launch
+   * and again on every club change (`updateClub`), so it can never point at a
+   * match the club the user is now in cannot see. It only decides which screen
+   * the app lands on.
    */
   liveMatchIdOnLaunch: string | null;
   /**
@@ -40,7 +41,7 @@ export const AppContextProvider: React.FC<{
   currentTheme: "dark" | "light";
   currentSettings: settings;
   club: Club;
-  updateClub: (club: Club) => void;
+  updateClub: (club: Club) => Promise<void>;
   applySettingsChanges: (settings: settings) => void;
   currentTournament: string;
   updateCurrentTournament: (tournament: string) => void;

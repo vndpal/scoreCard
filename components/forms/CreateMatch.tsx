@@ -1,5 +1,9 @@
 import { getItem, setItem } from "@/utils/asyncStorage";
 import { router } from "expo-router";
+import {
+  ensureOfflineReady,
+  warmOfflineCache,
+} from "@/utils/warmOfflineCache";
 import React, { useEffect, useState } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -31,6 +35,7 @@ import { Team } from "@/firebase/models/Team";
 import { TeamPlayerMapping } from "@/firebase/models/TeamPlayerMapping";
 import { PlayerMatchStats } from "@/firebase/models/PlayerMatchStats";
 import { Match } from "@/firebase/models/Match";
+import { setWriteContext } from "@/utils/pendingWrites";
 import { Timestamp } from "@react-native-firebase/firestore";
 import { player } from "@/types/player";
 import { Tournament } from "@/firebase/models/Tournament";
@@ -58,6 +63,14 @@ export const CreateMatch = () => {
   const [showSnackbar, setShowSnackbar] = useState(false);
   const themeStyles = currentTheme === "dark" ? darkStyles : lightStyles;
   const insets = useSafeAreaInsets();
+
+  // Refresh the offline cache while the user fills in the form, so the gate in
+  // handleSubmit has usually already been satisfied by the time they submit.
+  useEffect(() => {
+    if (club?.id) {
+      void warmOfflineCache(club.id);
+    }
+  }, [club?.id]);
 
   useEffect(() => {
     (async () => {
@@ -100,6 +113,13 @@ export const CreateMatch = () => {
   const handleSubmit = async () => {
     if (formik.values.team1 === formik.values.team2) {
       alert("Batting and fielding team should be different.");
+      return;
+    }
+
+    // Gate on whether this device can actually score offline, not on whether it
+    // has internet — a phone prepared this morning is fine on match 8 of 15 with
+    // no signal, and refusing there would break the workflow this supports.
+    if (!(await ensureOfflineReady(club.id))) {
       return;
     }
 
@@ -178,6 +198,15 @@ export const CreateMatch = () => {
       clubId: club?.id ?? "",
       tournamentId: tournament?.id ?? "",
     });
+
+    // Names the match for every write that follows, so a phone that goes offline
+    // during this match can say which match it is holding rather than just how
+    // many entries. Set here rather than on the scoring screen because the team
+    // and player writes below already belong to it.
+    setWriteContext(
+      newMatch.matchId,
+      `${newMatch.team1Fullname} vs ${newMatch.team2Fullname}`
+    );
 
     if (!quickMatch) {
       const playerStats: playerStats[] = [];

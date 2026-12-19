@@ -6,7 +6,7 @@ import {
 import { useFonts } from "expo-font";
 import { Stack } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "react-native-reanimated";
 import { AppContextProvider } from "@/context/AppContext";
 import { settings } from "@/types/settings";
@@ -20,12 +20,31 @@ import { STORAGE_ITEMS } from "@/constants/StorageItems";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getItem } from "@/utils/asyncStorage";
 import { Tournament } from "@/firebase/models/Tournament";
-import { View, Image, ActivityIndicator, Button } from "react-native";
+import { View, Image, ActivityIndicator, Button, Alert } from "react-native";
 import { getCrashlytics, log } from "@react-native-firebase/crashlytics";
 import { useUpdateCheck } from "@/hooks/useUpdateCheck";
 import { UpdateBanner } from "@/components/UpdateBanner";
 import { CelebrationProvider } from "@/context/CelebrationContext";
 import CelebrationOverlay from "@/components/celebrations/CelebrationOverlay";
+import {
+  isWarmedRecently,
+  warmOfflineCache,
+} from "@/utils/warmOfflineCache";
+import {
+  PENDING_WARNING_THRESHOLD,
+  subscribeToSyncState,
+} from "@/firebase/services/firestore";
+import {
+  checkForUnsyncedHandover,
+  discardUnsyncedWrites,
+  holdUnsyncedWrites,
+  uploadUnsyncedWrites,
+} from "@/utils/handoverOnLaunch";
+import { PendingSnapshot } from "@/utils/pendingWrites";
+import {
+  UnsyncedHandoverDialog,
+  UploadsPausedBanner,
+} from "@/components/UnsyncedHandoverDialog";
 // Prevent the splash screen from auto-hiding before asset loading is complete.
 SplashScreen.preventAutoHideAsync();
 
@@ -57,13 +76,67 @@ export default function RootLayout() {
   const [currentTournament, setCurrentTournament] = useState<string>("");
 
   // Decides the landing screen: when a match is already live at cold start the
-  // app opens the read-only viewer instead of the scoring screen. Computed once
-  // here and never refreshed; `entryMode` is the one-way escape hatch and it
-  // resets on the next launch.
+  // app opens the read-only viewer instead of the scoring screen. Always the id
+  // of a match in the *current* club — `updateClub` re-resolves it whenever the
+  // club changes. `entryMode` is the one-way escape hatch out of the viewer and
+  // it resets on the next launch, or on a club change.
   const [liveMatchIdOnLaunch, setLiveMatchIdOnLaunch] = useState<string | null>(
     null,
   );
   const [entryMode, setEntryMode] = useState(false);
+
+  // Entries this phone wrote that the server has never seen. Launch stops here
+  // until the scorer answers, because once Firestore reconnects the queue is
+  // gone: there is no API to recall a mutation, and the writes it replays would
+  // land on top of whatever a second phone recorded for the same match.
+  const [pendingSnapshot, setPendingSnapshot] = useState<PendingSnapshot | null>(
+    null,
+  );
+  const [handoverVisible, setHandoverVisible] = useState(false);
+  const releaseLaunch = useRef<(() => void) | null>(null);
+
+  const finishHandover = () => {
+    setHandoverVisible(false);
+    releaseLaunch.current?.();
+    releaseLaunch.current = null;
+  };
+
+  const handleUploadPending = async () => {
+    await uploadUnsyncedWrites();
+    setPendingSnapshot(null);
+    finishHandover();
+  };
+
+  const handleHoldPending = () => {
+    holdUnsyncedWrites();
+    // The snapshot stays put: it is what the paused banner reports, and what the
+    // dialog shows again if the scorer taps it.
+    finishHandover();
+  };
+
+  const handleDiscardPending = async () => {
+    // Restarts the app on success, so reaching the next line means it failed and
+    // said so. Uploads stay held either way — nothing has been sent.
+    await discardUnsyncedWrites();
+    finishHandover();
+  };
+
+  // A day of scoring queues thousands of writes. If the backlog gets large the
+  // device is heading for the cache limit, where Firestore starts refusing
+  // writes — warn once per session rather than letting that happen silently.
+  useEffect(() => {
+    let warnedThisSession = false;
+    return subscribeToSyncState((state) => {
+      if (!state.warned || warnedThisSession) return;
+      warnedThisSession = true;
+      Alert.alert(
+        "A lot of data is waiting to sync",
+        `More than ${PENDING_WARNING_THRESHOLD} entries are still only on this ` +
+          "phone. Please connect to the internet soon, and keep the app open " +
+          "until they finish uploading."
+      );
+    });
+  }, []);
 
   useEffect(() => {
     if (loaded) {
@@ -78,8 +151,42 @@ export default function RootLayout() {
 
       setCurrentSettings(settings);
 
+      // Keeps the local cache close to the server so the app still works the
+      // moment the phone goes into airplane mode. Deliberately not awaited:
+      // nothing renders until isAppInitialized flips, so blocking on this would
+      // hold the app on the splash logo whenever the connection is poor.
+      const refreshOfflineCache = async () => {
+        try {
+          const club = await AsyncStorage.getItem(STORAGE_ITEMS.USER_CLUB);
+          if (!club) return;
+          const clubId = JSON.parse(club)?.id;
+          if (!clubId) return;
+          // Throttled: this costs one read per cached document, and the manual
+          // "Prepare for offline" button in Settings is there for the moment it
+          // actually matters.
+          if (await isWarmedRecently()) return;
+          await warmOfflineCache(clubId);
+        } catch (error) {
+          console.warn("Background cache warm-up skipped:", error);
+        }
+      };
+
       const initializeApp = async () => {
         try {
+          // Before anything else touches Firestore. Every launch starts with the
+          // network held (see firebase/index.ts); this either lifts it straight
+          // away or waits here, on the splash screen, until the scorer has
+          // decided what to do with the backlog. Nothing can be uploaded, and no
+          // screen can be reached to add to it, while that question is open.
+          const carried = await checkForUnsyncedHandover();
+          if (carried) {
+            setPendingSnapshot(carried);
+            setHandoverVisible(true);
+            await new Promise<void>((resolve) => {
+              releaseLaunch.current = resolve;
+            });
+          }
+
           // Get saved theme
           const savedTheme = await AsyncStorage.getItem(STORAGE_ITEMS.THEME);
           if (savedTheme) {
@@ -111,7 +218,10 @@ export default function RootLayout() {
                 }),
               ]);
 
-            if (currentTournament) {
+            // Length-checked: an empty array is truthy, and reading [0].id on
+            // it threw out of the whole try block — which left currentTournament
+            // empty *and* skipped the live-match landing below.
+            if (currentTournament && currentTournament.length > 0) {
               setCurrentTournament(currentTournament[0].id);
             }
 
@@ -131,6 +241,7 @@ export default function RootLayout() {
           console.error("Error initializing app:", error);
         } finally {
           setIsAppInitialized(true);
+          void refreshOfflineCache();
         }
       };
 
@@ -157,8 +268,32 @@ export default function RootLayout() {
     setCurrentSettings(settings);
   };
 
-  const updateClub = (club: Club) => {
-    setClub(club);
+  // Everything launch worked out is scoped to the club that was selected at the
+  // time, so joining or switching clubs has to re-scope it. Without this the
+  // Scorecard tab keeps showing the live viewer for a match in the club the user
+  // just left — the new club has no business seeing it.
+  const updateClub = async (nextClub: Club) => {
+    const isSameClub = !!nextClub?.id && nextClub.id === club.id;
+    setClub(nextClub);
+    if (isSameClub) return;
+
+    setEntryMode(false);
+    setLiveMatchIdOnLaunch(null);
+    if (!nextClub?.id) return;
+
+    // Re-resolved rather than only cleared, so joining a club that is already
+    // mid-match lands on the viewer exactly as a cold start would. Awaited by
+    // the caller before it navigates back into the tabs, so the Scorecard tab
+    // mounts once, on the right screen.
+    const latestMatch = await Match.getLatestMatch(nextClub.id).catch(
+      (error) => {
+        console.error("Error detecting live match after club change:", error);
+        return null;
+      },
+    );
+    if (latestMatch?.status === "live" && latestMatch.matchId) {
+      setLiveMatchIdOnLaunch(latestMatch.matchId);
+    }
   };
 
   const updateCurrentTournament = (tournament: string) => {
@@ -197,6 +332,12 @@ export default function RootLayout() {
               onUpdate={handleUpdatePress}
               isDownloading={isDownloading}
             />
+            {pendingSnapshot && !handoverVisible && (
+              <UploadsPausedBanner
+                total={pendingSnapshot.total}
+                onPress={() => setHandoverVisible(true)}
+              />
+            )}
             {isAppInitialized ? (
               <Stack>
                 <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
@@ -335,6 +476,14 @@ export default function RootLayout() {
             {/* Temporary Crash Button for Testing */}
             {/* <Button title="Crash" onPress={() => crashlytics().crash()} /> */}
             <CelebrationOverlay />
+            {handoverVisible && (
+              <UnsyncedHandoverDialog
+                snapshot={pendingSnapshot}
+                onUpload={handleUploadPending}
+                onHold={handleHoldPending}
+                onDiscard={handleDiscardPending}
+              />
+            )}
           </View>
           </CelebrationProvider>
         </AppContextProvider>

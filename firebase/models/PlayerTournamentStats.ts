@@ -134,6 +134,28 @@ export class PlayerTournamentStats implements playerTournamentStats {
     return stats.map((stat) => new PlayerTournamentStats(stat.playerId, stat));
   }
 
+  /**
+   * The same rows as getFromCache, but through the normal read path: server
+   * first with a short timeout, cache when that fails. Needed because a
+   * cache-only read is silently empty for a tournament this device has never
+   * read — which is what showed every player as 0/0/0 in the player picker.
+   */
+  static async getAllFromTournament(
+    tournamentId: string
+  ): Promise<PlayerTournamentStats[]> {
+    const stats = await firestoreService.query<playerTournamentStats>(
+      COLLECTION_NAME,
+      [
+        {
+          field: "tournamentId",
+          operator: "==",
+          value: tournamentId,
+        },
+      ]
+    );
+    return stats.map((stat) => new PlayerTournamentStats(stat.playerId, stat));
+  }
+
   static async getFromCache(
     tournamentId: string
   ): Promise<PlayerTournamentStats[]> {

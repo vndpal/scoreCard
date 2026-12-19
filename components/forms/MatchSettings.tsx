@@ -24,6 +24,7 @@ import { matchResult } from "@/types/matchResult";
 import { PlayerMatchStats } from "@/firebase/models/PlayerMatchStats";
 import { Match } from "@/firebase/models/Match";
 import Loader from "../Loader";
+import { warnIfUnsyncedAtMatchEnd } from "@/utils/warnIfUnsyncedAtMatchEnd";
 import { Timestamp } from "@react-native-firebase/firestore";
 import { updatePlayerTournamentStats } from "@/utils/updatePlayerTournamentStat";
 import { updateTournamentStandings } from "@/utils/updateTournamentStandings";
@@ -109,6 +110,10 @@ const MatchSettings = () => {
             setLoading(false);
             return;
           }
+
+          // The match is over and the phone is about to change hands or be
+          // put away; this is the moment unsynced data goes missing.
+          await warnIfUnsyncedAtMatchEnd();
 
           const updateData: Partial<Match> = {
             status: matchStatus,

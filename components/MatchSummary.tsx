@@ -22,6 +22,7 @@ import { PlayerMatchStats } from "@/firebase/models/PlayerMatchStats";
 import { MatchScore } from "@/firebase/models/MatchScores";
 import { Match } from "@/firebase/models/Match";
 import { getMatchResultText } from "@/utils/getMatchResultText";
+import OfflineChip from "@/components/OfflineChip";
 import {
   makeTheme,
   Theme,
@@ -385,8 +386,13 @@ const MatchSummary = () => {
   const winnerSide = match?.winner ?? null;
 
   return (
-    <ScrollView
-      style={[styles.container, { backgroundColor: c.screen }]}
+    // A plain wrapper so the floating chip has something to anchor to.
+    <View style={{ flex: 1 }}>
+      {/* The handover screen — where someone else picks up the phone to look at
+          the scorecard — so it needs the same warning as the entry pad. */}
+      <OfflineChip />
+      <ScrollView
+        style={[styles.container, { backgroundColor: c.screen }]}
       contentContainerStyle={{
         padding: 14,
         paddingBottom: 40 + insets.bottom,
@@ -574,7 +580,8 @@ const MatchSummary = () => {
           </Text>
         </>
       )}
-    </ScrollView>
+      </ScrollView>
+    </View>
   );
 };
 

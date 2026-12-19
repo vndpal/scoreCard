@@ -29,15 +29,43 @@ interface PickPlayerProps {
   team: string;
   playerType: string;
   remainingPlayers: playerStats[];
+  /**
+   * Tournament whose figures to show. Comes from the match being scored, which
+   * is the only authoritative answer: the app-level `currentTournament` is set
+   * once at launch from the first *ongoing* tournament and is empty whenever
+   * there isn't one, so keying off it showed every player as 0/0/0.
+   */
+  tournamentId?: string;
   onDismiss: () => void;
   onSubmit: (values: player | undefined) => void;
 }
+
+/**
+ * Cache first, because this modal opens between deliveries and has to paint
+ * instantly — and offline the cache is the only copy there is. A miss means the
+ * cache was never warmed for this tournament, so fall back to a real query,
+ * which reaches the server when it can and the cache when it cannot.
+ */
+const loadTournamentStats = async (
+  tournamentId: string
+): Promise<PlayerTournamentStats[]> => {
+  if (!tournamentId) return [];
+  try {
+    const cached = await PlayerTournamentStats.getFromCache(tournamentId);
+    if (cached.length > 0) return cached;
+    return await PlayerTournamentStats.getAllFromTournament(tournamentId);
+  } catch (error) {
+    console.error("Failed to load tournament stats for the picker", error);
+    return [];
+  }
+};
 
 const PickPlayer: React.FC<PickPlayerProps> = ({
   visible,
   team,
   remainingPlayers,
   playerType,
+  tournamentId,
   onDismiss,
   onSubmit,
 }) => {
@@ -60,6 +88,10 @@ const PickPlayer: React.FC<PickPlayerProps> = ({
         )
       : new Set<string>();
 
+  // The match's own tournament wins; the context value is only a fallback for
+  // callers that don't pass one.
+  const statsTournamentId = tournamentId || currentTournament;
+
   useEffect(() => {
     (async () => {
       if (visible) {
@@ -70,7 +102,7 @@ const PickPlayer: React.FC<PickPlayerProps> = ({
         let playerStatsFromDb: (PlayerTournamentStats & {
           isRecommendedBowler?: boolean;
           isRecommendedBatter?: boolean;
-        })[] = await PlayerTournamentStats.getFromCache(currentTournament);
+        })[] = await loadTournamentStats(statsTournamentId);
 
         if (playerStatsFromDb && playerStatsFromDb.length > 0) {
           const halfPlayers = Math.ceil(playerStatsFromDb.length / 3);
@@ -96,6 +128,10 @@ const PickPlayer: React.FC<PickPlayerProps> = ({
           });
 
           setPlayerStats(playerStatsFromDb);
+        } else {
+          // Switching to a tournament with no figures yet must clear the old
+          // ones rather than leave another tournament's numbers on screen.
+          setPlayerStats([]);
         }
         if (playersFromDb) {
           remainingPlayers = remainingPlayers.filter((p) => p.team === team);
@@ -109,7 +145,7 @@ const PickPlayer: React.FC<PickPlayerProps> = ({
         }
       }
     })();
-  }, [visible]);
+  }, [visible, team, statsTournamentId]);
 
   const filteredPlayers = players.filter((player) =>
     player.name.toLowerCase().includes(searchQuery.toLowerCase())

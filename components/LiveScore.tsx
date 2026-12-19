@@ -73,13 +73,8 @@ const LiveScore = ({
   embedded?: boolean;
 }) => {
   const { matchId: matchIdParam } = useLocalSearchParams();
-  const {
-    currentTheme,
-    currentSettings,
-    liveMatchIdOnLaunch,
-    entryMode,
-    setEntryMode,
-  } = useAppContext();
+  const { currentTheme, club, liveMatchIdOnLaunch, entryMode, setEntryMode } =
+    useAppContext();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const isDark = currentTheme === "dark";
@@ -185,6 +180,14 @@ const LiveScore = ({
     if (switching && entryMode && !embedded) router.replace("/");
   }, [switching, entryMode, embedded, router]);
 
+  // This screen is club-scoped. `liveMatchIdOnLaunch` is already resolved per
+  // club, but a match id also reaches here as a `?matchId=` param, and a club
+  // change can outlive the id that opened the screen — either way a match from
+  // another club is nothing to show. Matches written before `clubId` existed
+  // carry none, so those are left alone rather than hidden.
+  const isOtherClubsMatch =
+    !!match?.clubId && !!club?.id && match.clubId !== club.id;
+
   if (loading) {
     return (
       <View style={[styles.center, { backgroundColor: c.screen }]}>
@@ -193,7 +196,7 @@ const LiveScore = ({
     );
   }
 
-  if (!match) {
+  if (!match || isOtherClubsMatch) {
     return (
       <View style={[styles.center, { backgroundColor: c.screen }]}>
         <Text style={[styles.emptyText, { color: c.inkSoft }]}>
@@ -401,14 +404,6 @@ const LiveScore = ({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* Offline mode kills the feed entirely; say so loudly */}
-        {currentSettings?.offlineMode && (
-          <Banner
-            c={c}
-            icon="cloud-offline-outline"
-            text="Offline mode is ON — live updates are paused."
-          />
-        )}
         {!!error && <Banner c={c} icon="warning-outline" text={error} />}
 
         {/* ---- Team switch ---- */}

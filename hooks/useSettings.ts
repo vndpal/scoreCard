@@ -15,7 +15,6 @@ const defaultSettings: settings = {
   showMatchTimer: false,
   matchTime: { hours: 0, minutes: 0, seconds: 30 },
   autoUpdate: false,
-  offlineMode: false,
   celebrations: true,
 };
 

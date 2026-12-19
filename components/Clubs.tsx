@@ -54,7 +54,10 @@ export default function ClubsScreen() {
         club = await Club.getByName(clubName.trim());
       }
       await AsyncStorage.setItem(STORAGE_ITEMS.USER_CLUB, JSON.stringify(club));
-      updateClub(club ?? { id: "", name: "" });
+      // Awaited: `updateClub` re-resolves the live match for the club being
+      // joined, and navigating before it lands would mount the Scorecard tab on
+      // the previous club's live viewer.
+      await updateClub(club ?? { id: "", name: "" });
       router.replace("/");
     }
   };
@@ -63,7 +66,7 @@ export default function ClubsScreen() {
     const randomClubName = await getUniqueClubName();
     const club = await Club.create(randomClubName);
     await AsyncStorage.setItem(STORAGE_ITEMS.USER_CLUB, JSON.stringify(club));
-    updateClub(club);
+    await updateClub(club);
     router.replace("/");
   };
 

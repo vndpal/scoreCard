@@ -1,5 +1,9 @@
 import { router } from "expo-router";
-import React, { useState } from "react";
+import {
+  ensureOfflineReady,
+  warmOfflineCache,
+} from "@/utils/warmOfflineCache";
+import React, { useEffect, useState } from "react";
 import {
   Keyboard,
   View,
@@ -43,8 +47,23 @@ export const CreateTournament = ({
   const { currentTheme, club, updateCurrentTournament } = useAppContext();
   const themeStyles = currentTheme === "dark" ? darkStyles : lightStyles;
 
+  // Start refreshing the offline cache as soon as the form opens: the user
+  // spends several seconds filling it in, so by the time they submit this has
+  // usually finished and the gate below costs them nothing.
+  useEffect(() => {
+    if (club?.id) {
+      void warmOfflineCache(club.id);
+    }
+  }, [club?.id]);
+
   const handleSubmit = async () => {
     const { name, isBoxCricket, numberOfTeams } = formik.values;
+
+    // A tournament is created on match day, so this is the earliest and best
+    // chance to get this device ready for a day with no signal.
+    if (!(await ensureOfflineReady(club?.id ?? ""))) {
+      return;
+    }
 
     const latestTournament = await Tournament.getByStatus(
       "ongoing",

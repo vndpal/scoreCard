@@ -3,7 +3,7 @@ import { match } from "@/types/match";
 import { getItem, setItem } from "@/utils/asyncStorage";
 import { updatePlayerCareerStats } from "@/utils/updatePlayerCareerStats";
 import { useRoute } from "@react-navigation/native";
-import { useNavigation } from "expo-router";
+import { useNavigation, useRouter } from "expo-router";
 import React, { useEffect, useState } from "react";
 import {
   View,
@@ -44,6 +44,7 @@ const MatchSettings = () => {
   const [loading, setLoading] = useState<boolean>(false);
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
+  const router = useRouter();
 
   // Reset the stack to a brand-new home screen so it remounts and fetches
   // fresh match data. router.back() would reveal the old stale screen, and
@@ -252,6 +253,24 @@ const MatchSettings = () => {
               onSelect={handleDdlChange}
               mode="outlined"
             />
+          </View>
+        )}
+        {currentMatch?.status === "live" && !currentMatch.quickMatch && (
+          <View style={[styles.settingItem, themeStyles.settingItem]}>
+            <Text style={[styles.label, themeStyles.label]}>
+              Wrong batsman on a ball?
+            </Text>
+            <Button
+              mode="outlined"
+              onPress={() =>
+                router.push({
+                  pathname: "/editBalls",
+                  params: { matchId: currentMatch.matchId },
+                })
+              }
+            >
+              Edit balls
+            </Button>
           </View>
         )}
       </ScrollView>

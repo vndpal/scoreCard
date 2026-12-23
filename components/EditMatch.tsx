@@ -136,8 +136,28 @@ const EditMatch = () => {
           { paddingBottom: 80 + insets.bottom },
         ]}
       >
-        <Text style={[styles.helpText, themeStyles.subtleText]}>
-          Correct a wrongly recorded player in this completed match. Every ball
+        <Text style={[styles.label, themeStyles.label]}>
+          Fix individual balls
+        </Text>
+        <Text style={[styles.helpText, styles.ballsHelp, themeStyles.subtleText]}>
+          Only a few balls went to the wrong batsman, or a wicket has the wrong
+          details.
+        </Text>
+        <Button
+          mode="outlined"
+          style={styles.ballsButton}
+          onPress={() =>
+            router.replace({ pathname: "/editBalls", params: { matchId } })
+          }
+        >
+          Choose balls
+        </Button>
+
+        <Text style={[styles.label, themeStyles.label]}>
+          Swap two players for the whole match
+        </Text>
+        <Text style={[styles.helpText, styles.ballsHelp, themeStyles.subtleText]}>
+          Correct a wrongly recorded player in this match. Every ball
           where one player {mode === "batsman" ? "batted" : "bowled"} is moved to
           the other, and all stats are recomputed.
         </Text>
@@ -232,6 +252,12 @@ const styles = StyleSheet.create({
   helpText: {
     fontSize: 13,
     lineHeight: 19,
+    marginBottom: 20,
+  },
+  ballsHelp: {
+    marginBottom: 10,
+  },
+  ballsButton: {
     marginBottom: 20,
   },
   label: {

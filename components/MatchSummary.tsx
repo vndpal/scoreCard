@@ -552,7 +552,7 @@ const MatchSummary = () => {
         )}
       </TouchableOpacity>
 
-      {status === "completed" && (
+      {(status === "completed" || status === "tied") && (
         <>
           <TouchableOpacity
             style={[styles.ghostBtn, { borderColor: c.rule }]}
@@ -570,7 +570,7 @@ const MatchSummary = () => {
             </Text>
           </TouchableOpacity>
           <Text style={[styles.ghostCaption, { color: c.inkFaint }]}>
-            Fix a wrongly recorded batsman or bowler.
+            Fix a wrongly recorded batsman, bowler or single ball.
           </Text>
         </>
       )}

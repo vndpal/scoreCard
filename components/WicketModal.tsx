@@ -18,7 +18,8 @@ import { useAppContext } from "@/context/AppContext";
 export type OutType = "bowled" | "caught" | "stumped" | "runout";
 
 export interface WicketResult {
-  outType: OutType;
+  /** Only ever missing when correcting an old wicket recorded without one. */
+  outType?: OutType;
   outBatterId: string;
   fielder?: { id: string; name: string };
 }
@@ -30,6 +31,14 @@ interface WicketModalProps {
   fielders: playerStats[];
   onConfirm: (result: WicketResult) => void;
   onCancel: () => void;
+  /**
+   * Set when correcting a wicket that is already recorded: the sheet opens with
+   * these details. Old wickets may have no type or fielder; those can be
+   * confirmed as they are.
+   */
+  initial?: Partial<WicketResult>;
+  title?: string;
+  confirmLabel?: string;
 }
 
 // Accent used for attribute selection (out type / fielder). Kept distinct from
@@ -73,6 +82,9 @@ const WicketModal: React.FC<WicketModalProps> = ({
   fielders,
   onConfirm,
   onCancel,
+  initial,
+  title = "Wicket!",
+  confirmLabel = "Confirm Out",
 }) => {
   const { currentTheme } = useAppContext();
   const dark = currentTheme === "dark";
@@ -86,9 +98,13 @@ const WicketModal: React.FC<WicketModalProps> = ({
   // Reset every time the sheet opens so a previous selection never leaks in.
   useEffect(() => {
     if (visible) {
-      setOutType(null);
-      setBatter("striker");
-      setFielderId(null);
+      setOutType(initial?.outType ?? null);
+      setBatter(
+        !!initial?.outBatterId && initial.outBatterId === nonStriker?.id
+          ? "nonStriker"
+          : "striker",
+      );
+      setFielderId(initial?.fielder?.id ?? null);
     }
   }, [visible]);
 
@@ -97,19 +113,29 @@ const WicketModal: React.FC<WicketModalProps> = ({
 
   const selectedBatterExists = batter === "striker" ? !!striker : !!nonStriker;
 
+  // A recorded wicket with gaps in it may keep them.
+  const sameTypeAsRecorded =
+    !!initial && outType === (initial.outType ?? null);
+  const fielderMissing =
+    needsFielder &&
+    !fielderId &&
+    !(sameTypeAsRecorded && !initial?.fielder);
   const confirmDisabled =
-    !outType || !selectedBatterExists || (needsFielder && !fielderId);
+    !selectedBatterExists ||
+    (!outType && !sameTypeAsRecorded) ||
+    fielderMissing;
 
   const handleConfirm = () => {
-    if (confirmDisabled || !outType) return;
+    if (confirmDisabled) return;
     const outBatterId =
       (batter === "striker" ? striker?.id : nonStriker?.id) || "";
     let fielder: { id: string; name: string } | undefined;
     if (needsFielder && fielderId) {
       const f = fielders.find((p) => p.playerId === fielderId);
       if (f) fielder = { id: f.playerId, name: f.name };
+      else if (initial?.fielder?.id === fielderId) fielder = initial.fielder;
     }
-    onConfirm({ outType, outBatterId, fielder });
+    onConfirm({ outType: outType ?? undefined, outBatterId, fielder });
   };
 
   const renderBatterButton = (
@@ -196,7 +222,7 @@ const WicketModal: React.FC<WicketModalProps> = ({
                   <Text style={styles.badgeText}>!</Text>
                 </View>
                 <Text style={[styles.headerText, themeStyles.headerText]}>
-                  Wicket!
+                  {title}
                 </Text>
                 <TouchableOpacity
                   style={styles.closeBtn}
@@ -330,7 +356,7 @@ const WicketModal: React.FC<WicketModalProps> = ({
                     confirmDisabled && styles.confirmTextDisabled,
                   ]}
                 >
-                  Confirm Out
+                  {confirmLabel}
                 </Text>
               </TouchableOpacity>
             </View>

@@ -59,6 +59,8 @@ import {
   deactivateKeepAwake,
 } from "expo-keep-awake";
 import LiveScore from "@/components/LiveScore";
+import { reconcileCrease } from "@/utils/editBalls.core";
+import { takeLiveMatchEdit } from "@/utils/liveMatchEdits";
 
 // Scopes our wake lock so it can't clash with other keep-awake consumers.
 const KEEP_AWAKE_LIVE_MATCH_TAG = "live-match";
@@ -192,6 +194,8 @@ function HomeScreen() {
 
   useEffect(() => {
     try {
+      // This load reads saved edits from the database, so drop any handoff.
+      takeLiveMatchEdit();
       fetchMatch();
     } catch (error) {
       console.log("error", error);
@@ -470,6 +474,44 @@ function HomeScreen() {
         }
       };
       fetchMatchAfterNewMatch();
+    }, [])
+  );
+
+  // Balls corrected from Match settings while this screen stayed mounted. Apply
+  // them to the state in hand rather than reloading, which would lose the
+  // current strike (see liveMatchEdits.ts). The ref gives the focus callback
+  // this render's state.
+  const applyLiveEditRef = useRef<() => void>(() => {});
+  applyLiveEditRef.current = () => {
+    const edit = takeLiveMatchEdit();
+    if (!edit || edit.matchId !== match.matchId) return;
+
+    const { before, after } = edit;
+    const current = isFirstInning ? 0 : 1;
+    setTotalScore(after.innings[0]);
+    setScoreSecondInnings(after.innings[1]);
+    setPlayerMatchStats(after.stats);
+    // Empty between overs, and must stay so: that is what starts a new over.
+    if (scorePerOver.length > 0) {
+      setScorePerOver(after.innings[current][0] ?? []);
+    }
+
+    const crease = reconcileCrease(
+      { batter1, batter2 },
+      { inning: before.innings[current], stats: before.stats },
+      { inning: after.innings[current], stats: after.stats }
+    );
+    const toPlayer = (
+      was: player | undefined,
+      now: { id: string; name: string } | undefined
+    ): player | undefined =>
+      now && now.id !== was?.id ? { ...now, clubId: match.clubId } : now && was;
+    setBatter1(toPlayer(batter1, crease.batter1));
+    setBatter2(toPlayer(batter2, crease.batter2));
+  };
+  useFocusEffect(
+    React.useCallback(() => {
+      applyLiveEditRef.current();
     }, [])
   );
 

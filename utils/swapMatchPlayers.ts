@@ -19,7 +19,7 @@ import {
 export type { SwapMode };
 
 /**
- * Rewrites a *completed* match so two same-team players are swapped, then
+ * Rewrites a finished (completed or tied) match so two same-team players are swapped, then
  * rebuilds every derived figure from the ball-by-ball source of truth:
  *  - matchScores balls (the batting refs for a batsman swap, or the bowler ref
  *    for a bowler swap — including the bowler's name)
@@ -51,8 +51,8 @@ export const swapMatchPlayers = async (
   ]);
 
   if (!match) throw new Error("Match not found.");
-  if (match.status !== "completed") {
-    throw new Error("Only completed matches can be edited.");
+  if (match.status !== "completed" && match.status !== "tied") {
+    throw new Error("Only completed and tied matches can be edited.");
   }
   if (!matchStats) throw new Error("Match scorecard not found.");
 
@@ -113,7 +113,7 @@ export const swapMatchPlayers = async (
   await PlayerMatchStats.update(matchId, { playerMatchStats: newStats });
 
   // --- 3. Adjust tournament + career aggregates for A and B only ---
-  await adjustAggregatesForSwap(
+  await adjustAggregatesForPlayers(
     match.tournamentId,
     oldStats,
     newStats,
@@ -127,7 +127,11 @@ export const swapMatchPlayers = async (
   }
 };
 
-const adjustAggregatesForSwap = async (
+/**
+ * Moves the given players' tournament and career totals from their old match
+ * figures to the new ones. Only for matches already added to those totals.
+ */
+export const adjustAggregatesForPlayers = async (
   tournamentId: string,
   oldStats: playerStats[],
   newStats: playerStats[],

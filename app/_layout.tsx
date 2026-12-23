@@ -283,6 +283,13 @@ export default function RootLayout() {
                   }}
                 />
                 <Stack.Screen
+                  name="editBalls"
+                  options={{
+                    headerTitle: "Edit balls",
+                    animation: "slide_from_right",
+                  }}
+                />
+                <Stack.Screen
                   name="playerRecords"
                   options={{
                     headerTitle: "Player stats",

@@ -290,6 +290,20 @@ export default function RootLayout() {
                   }}
                 />
                 <Stack.Screen
+                  name="yearInReview"
+                  options={{
+                    headerShown: false,
+                    animation: "slide_from_bottom",
+                  }}
+                />
+                <Stack.Screen
+                  name="scorecardAi"
+                  options={{
+                    headerTitle: "ScoreCard AI",
+                    animation: "slide_from_right",
+                  }}
+                />
+                <Stack.Screen
                   name="playerRecords"
                   options={{
                     headerTitle: "Player stats",

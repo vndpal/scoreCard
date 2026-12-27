@@ -48,6 +48,14 @@ module.exports = {
       "@react-native-firebase/app",
       "@react-native-firebase/crashlytics",
       "expo-web-browser",
+      [
+        "expo-speech-recognition",
+        {
+          microphonePermission: "Allow ScoreCard to use the microphone so you can speak your questions.",
+          speechRecognitionPermission: "Allow ScoreCard to turn your speech into text.",
+          androidSpeechServicePackages: ["com.google.android.googlequicksearchbox"],
+        },
+      ],
     ],
     experiments: {
       typedRoutes: true,

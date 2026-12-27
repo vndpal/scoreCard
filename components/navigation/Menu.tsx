@@ -1,78 +1,94 @@
-import React, { useEffect, useRef, useState } from "react";
+// Side menu (opens from the right). Grouped, icon-led rows in the app's
+// Material 3 colours, with ScoreCard AI marked by a highlighted sparkles icon.
+import React, { useEffect, useRef } from "react";
 import {
+  Alert,
   Animated,
   Dimensions,
-  View,
-  TouchableWithoutFeedback,
-  TouchableOpacity,
+  Pressable,
+  ScrollView,
   StyleSheet,
-  StyleProp,
-  ViewStyle,
-  Platform,
-  StatusBar,
-  Alert,
+  TouchableWithoutFeedback,
+  View,
 } from "react-native";
-import { Text, Portal } from "react-native-paper";
-import { useAppContext } from "@/context/AppContext";
-import { Ionicons } from "@expo/vector-icons";
+import { Text, useTheme } from "react-native-paper";
+import { MaterialCommunityIcons as Icon } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useAppContext } from "@/context/AppContext";
 
-const { width } = Dimensions.get("window");
+const { width: SCREEN_WIDTH } = Dimensions.get("window");
+const DRAWER_WIDTH = Math.min(SCREEN_WIDTH * 0.84, 340);
 
 interface MenuProps {
   visible: boolean;
   hideMenu: () => void;
 }
 
-const menuItems = [
-  { id: "1", title: "🏏 New match", route: "/createMatch" },
-  { id: "2", title: "🏆 Tournament", route: "/tournaments" },
-  { id: "3", title: "🪙 Toss", route: "/toss" },
-  { id: "4", title: "📝 Team setup", route: "/teamLineup" },
-  { id: "5", title: "🙌 Teams", route: "/teams" },
-  { id: "6", title: "👦 Players", route: "/players" },
-  { id: "7", title: "📊 Stats", route: "/playerRecords" },
-  { id: "8", title: "⚙️ Settings", route: "/settings" },
+type IconName = React.ComponentProps<typeof Icon>["name"];
+interface Item {
+  title: string;
+  icon: IconName;
+  route: string;
+  ai?: boolean;
+}
+
+const MATCH: Item[] = [
+  { title: "New match", icon: "cricket", route: "/createMatch" },
+  { title: "Toss", icon: "hand-coin-outline", route: "/toss" },
+  { title: "Team setup", icon: "clipboard-account-outline", route: "/teamLineup" },
+  { title: "Tournaments", icon: "trophy-outline", route: "/tournaments" },
 ];
+const CLUB: Item[] = [
+  { title: "Teams", icon: "tshirt-crew-outline", route: "/teams" },
+  { title: "Players", icon: "account-group-outline", route: "/players" },
+  { title: "Stats", icon: "scoreboard-outline", route: "/playerRecords" },
+];
+const MORE: Item[] = [
+  { title: "ScoreCard AI", icon: "creation", route: "/scorecardAi", ai: true },
+  { title: "Year in Review", icon: "movie-open-star-outline", route: "/yearInReview" },
+  { title: "Settings", icon: "cog-outline", route: "/settings" },
+];
+
+const initials = (name: string | null | undefined) =>
+  (name ?? "")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]!.toUpperCase())
+    .join("") || "C";
+
 const Menu: React.FC<MenuProps> = ({ visible, hideMenu }) => {
-  const slideAnim = useRef(new Animated.Value(width * 0.7)).current;
+  const slide = useRef(new Animated.Value(DRAWER_WIDTH)).current;
+  const fade = useRef(new Animated.Value(0)).current;
   const router = useRouter();
-  const { currentTheme, toggleTheme, club } = useAppContext();
-  const [group, setGroup] = useState<string | null>(null);
+  const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const { club } = useAppContext();
+  const c = theme.colors;
 
   useEffect(() => {
-    const getGroup = async () => {
-      const group = club?.name;
-      setGroup(group);
-    };
-    getGroup();
-    Animated.timing(slideAnim, {
-      toValue: visible ? 0 : width * 0.7,
-      duration: 300,
-      useNativeDriver: true,
-    }).start();
-  }, [visible, slideAnim]);
+    Animated.parallel([
+      Animated.timing(slide, { toValue: visible ? 0 : DRAWER_WIDTH, duration: 260, useNativeDriver: true }),
+      Animated.timing(fade, { toValue: visible ? 1 : 0, duration: 260, useNativeDriver: true }),
+    ]).start();
+  }, [visible, slide, fade]);
 
-  const themeStyles = currentTheme === "dark" ? darkStyles : lightStyles;
-
-  const handleLinkPress = (route: string) => {
+  const go = (route: string) => {
     hideMenu();
     router.push(route as any);
   };
 
-  const changeTheme = () => {
-    toggleTheme();
-  };
-
-  const exitClub = async () => {
-    Alert.alert("Leave Group", "Are you sure you want to leave this group?", [
+  const leaveClub = () => {
+    Alert.alert("Leave group", "Are you sure you want to leave this group?", [
       { text: "Cancel", style: "cancel" },
       {
         text: "Leave",
         style: "destructive",
         onPress: async () => {
           await AsyncStorage.removeItem("userClub");
+          hideMenu();
           router.replace("/club");
         },
       },
@@ -81,242 +97,137 @@ const Menu: React.FC<MenuProps> = ({ visible, hideMenu }) => {
 
   if (!visible) return null;
 
-  return (
-    <View
-      style={[
-        styles.modalContainer,
-        { marginTop: Platform.OS === "android" ? StatusBar.currentHeight : 0 },
-      ]}
+  const Row = ({ item }: { item: Item }) => (
+    <Pressable
+      onPress={() => go(item.route)}
+      android_ripple={{ color: c.surfaceVariant }}
+      style={({ pressed }) => [styles.row, pressed && { backgroundColor: c.surfaceVariant }]}
+      accessibilityRole="button"
+      accessibilityLabel={item.title}
     >
-      <TouchableWithoutFeedback onPress={hideMenu}>
-        <View style={[styles.overlay, themeStyles.overlay]} />
+      <View style={[styles.iconBox, { backgroundColor: item.ai ? c.primary : c.surfaceVariant }]}>
+        <Icon name={item.icon} size={20} color={item.ai ? c.onPrimary : c.onSurfaceVariant} />
+      </View>
+      <Text style={[styles.rowText, { color: item.ai ? c.primary : c.onSurface }, item.ai && styles.aiText]}>
+        {item.title}
+      </Text>
+      <Icon name="chevron-right" size={16} color={c.outline} />
+    </Pressable>
+  );
+
+  const Section = ({ title, items }: { title: string; items: Item[] }) => (
+    <View style={styles.section}>
+      <Text style={[styles.sectionTitle, { color: c.onSurfaceVariant }]}>{title}</Text>
+      {items.map((it) => (
+        <Row key={it.route} item={it} />
+      ))}
+    </View>
+  );
+
+  return (
+    <View style={StyleSheet.absoluteFill}>
+      <TouchableWithoutFeedback onPress={hideMenu} accessibilityLabel="Close menu">
+        <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: "rgba(0,0,0,0.45)", opacity: fade }]} />
       </TouchableWithoutFeedback>
+
       <Animated.View
         style={[
-          styles.modal,
-          themeStyles.modal,
-          { transform: [{ translateX: slideAnim }] },
+          styles.drawer,
+          { backgroundColor: c.surface, paddingTop: insets.top + 8, transform: [{ translateX: slide }] },
         ]}
       >
-        <View style={styles.menuContent}>
-          <View style={[styles.header, themeStyles.header]}>
-            <View style={styles.profileSection}>
-              <Ionicons
-                name="person-circle"
-                size={40}
-                color={themeStyles.text.color}
-              />
-              <Text style={[styles.headerText, themeStyles.headerText]}>
-                {group}
-              </Text>
-            </View>
-            <TouchableOpacity style={styles.closeButton} onPress={hideMenu}>
-              <Ionicons
-                name="close-circle"
-                size={24}
-                color={themeStyles.text.color}
-              />
-            </TouchableOpacity>
+        {/* Header: club and close */}
+        <View style={[styles.header, { borderBottomColor: c.outlineVariant }]}>
+          <View style={[styles.avatar, { backgroundColor: c.primaryContainer }]}>
+            <Text style={[styles.avatarText, { color: c.onPrimaryContainer }]}>{initials(club?.name)}</Text>
           </View>
-          {menuItems.map((item) => (
-            <TouchableOpacity
-              key={item.id}
-              style={[styles.menuItem, themeStyles.menuItem]}
-              onPress={() => handleLinkPress(item.route)}
-            >
-              <Text style={[styles.menuOptionText, themeStyles.menuOptionText]}>
-                {item.title}
-              </Text>
-              <Ionicons
-                name="chevron-forward"
-                size={20}
-                color={themeStyles.text.color}
-              />
-            </TouchableOpacity>
-          ))}
-          <TouchableOpacity
-            style={[styles.menuItem, themeStyles.menuItem]}
-            onPress={exitClub}
-          >
-            <Text style={[styles.menuOptionText, themeStyles.menuOptionText]}>
-              🚶‍♂️ Leave Group
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.clubLabel, { color: c.onSurfaceVariant }]}>Club</Text>
+            <Text style={[styles.clubName, { color: c.onSurface }]} numberOfLines={1}>
+              {club?.name ?? "Your club"}
             </Text>
-          </TouchableOpacity>
-          {/* <TouchableOpacity
-            style={[styles.menuItem, themeStyles.menuItem]}
-            onPress={changeTheme}
-          >
-            <Text style={[styles.menuOptionText, themeStyles.menuOptionText]}>
-              {currentTheme === "dark" ? "🌙 Dark Mode" : "☀️ Light Mode"}
-            </Text>
-            <View style={[styles.switch, themeStyles.switch]}>
-              <View
-                style={[
-                  styles.switchKnob,
-                  themeStyles.switchKnob,
-                  currentTheme === "dark" && styles.switchKnobActive,
-                ]}
-              />
-            </View>
-          </TouchableOpacity> */}
-          <TouchableOpacity
-            style={[styles.menuItem, themeStyles.menuItem]}
-            onPress={hideMenu}
-          >
-            <Text style={[styles.menuOptionText, themeStyles.menuOptionText]}>
-              ← Close Menu
-            </Text>
-          </TouchableOpacity>
+          </View>
+          <Pressable onPress={hideMenu} hitSlop={10} style={styles.close} accessibilityLabel="Close menu">
+            <Icon name="close" size={22} color={c.onSurfaceVariant} />
+          </Pressable>
         </View>
+
+        <ScrollView contentContainerStyle={{ paddingBottom: insets.bottom + 16 }} showsVerticalScrollIndicator={false}>
+          <Section title="Match" items={MATCH} />
+
+          <Section title="Club" items={CLUB} />
+          <Section title="More" items={MORE} />
+
+          <View style={[styles.divider, { backgroundColor: c.outlineVariant }]} />
+          <Pressable
+            onPress={leaveClub}
+            android_ripple={{ color: c.errorContainer }}
+            style={({ pressed }) => [styles.row, pressed && { backgroundColor: c.errorContainer }]}
+            accessibilityRole="button"
+          >
+            <View style={[styles.iconBox, { backgroundColor: c.errorContainer }]}>
+              <Icon name="logout-variant" size={20} color={c.error} />
+            </View>
+            <Text style={[styles.rowText, { color: c.error }]}>Leave group</Text>
+          </Pressable>
+        </ScrollView>
       </Animated.View>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
-  modalContainer: {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-  },
-  overlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: "rgba(0, 0, 0, 0.5)",
-  },
-  modal: {
+  drawer: {
     position: "absolute",
     right: 0,
     top: 0,
     bottom: 0,
-    width: width * 0.7,
+    width: DRAWER_WIDTH,
+    borderTopLeftRadius: 24,
+    borderBottomLeftRadius: 24,
+    paddingHorizontal: 14,
     shadowColor: "#000",
-    shadowOffset: { width: -2, height: 0 },
-    shadowOpacity: 0.25,
-    shadowRadius: 5,
-    elevation: 5,
-    borderTopRightRadius: 20,
-    borderBottomRightRadius: 20,
-  },
-  menuContent: {
-    flex: 1,
-    paddingTop: 20,
-    paddingHorizontal: 20,
+    shadowOffset: { width: -4, height: 0 },
+    shadowOpacity: 0.18,
+    shadowRadius: 12,
+    elevation: 12,
   },
   header: {
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "center",
-    marginBottom: 20,
-    paddingBottom: 15,
-    borderBottomWidth: 2,
+    gap: 12,
+    paddingHorizontal: 6,
+    paddingBottom: 16,
+    marginBottom: 4,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  headerText: {
-    fontSize: 16,
-    fontWeight: "bold",
+  avatar: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center" },
+  avatarText: { fontSize: 16, fontWeight: "700" },
+  clubLabel: { fontSize: 11, letterSpacing: 0.6, textTransform: "uppercase" },
+  clubName: { fontSize: 17, fontWeight: "700", marginTop: 1 },
+  close: { padding: 6 },
+  section: { marginTop: 14 },
+  sectionTitle: {
+    fontSize: 11,
+    fontWeight: "600",
+    letterSpacing: 0.8,
+    textTransform: "uppercase",
+    marginLeft: 8,
+    marginBottom: 4,
   },
-  closeButton: {
-    padding: 8,
-    paddingLeft: 12,
-  },
-  menuItem: {
+  row: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    paddingVertical: 12,
-    marginBottom: 8,
-    borderRadius: 8,
-    paddingHorizontal: 12,
-  },
-  menuOptionText: {
-    fontSize: 18,
-  },
-  switch: {
-    width: 50,
-    height: 28,
-    borderRadius: 14,
-    padding: 2,
-  },
-  switchKnob: {
-    width: 24,
-    height: 24,
+    gap: 12,
+    minHeight: 48,
+    paddingHorizontal: 8,
     borderRadius: 12,
+    overflow: "hidden",
   },
-  switchKnobActive: {
-    transform: [{ translateX: 22 }],
-  },
-  profileSection: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-});
-
-const darkStyles = StyleSheet.create({
-  overlay: {
-    backgroundColor: "rgba(0, 0, 0, 0.7)",
-  },
-  modal: {
-    backgroundColor: "#1E1E1E",
-  },
-  header: {
-    borderBottomColor: "rgba(255, 255, 255, 0.2)",
-  },
-  headerText: {
-    color: "#FFFFFF",
-  },
-  menuItem: {
-    backgroundColor: "rgba(255, 255, 255, 0.05)",
-  },
-  menuOptionText: {
-    color: "#FFFFFF",
-  },
-  text: {
-    color: "#FFFFFF",
-  },
-  switch: {
-    backgroundColor: "rgba(255, 255, 255, 0.3)",
-  },
-  switchKnob: {
-    backgroundColor: "#FFFFFF",
-  },
-});
-
-const lightStyles = StyleSheet.create({
-  overlay: {
-    backgroundColor: "rgba(0, 0, 0, 0.3)",
-  },
-  modal: {
-    backgroundColor: "#FFFFFF",
-  },
-  header: {
-    borderBottomColor: "rgba(0, 0, 0, 0.2)",
-  },
-  headerText: {
-    color: "#333333",
-  },
-  menuItem: {
-    backgroundColor: "#f0f0f0",
-    borderRadius: 10,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 2,
-    elevation: 2,
-  },
-  menuOptionText: {
-    color: "#333333",
-  },
-  text: {
-    color: "#333333",
-  },
-  switch: {
-    backgroundColor: "rgba(0, 0, 0, 0.1)",
-  },
-  switchKnob: {
-    backgroundColor: "#333333",
-  },
+  iconBox: { width: 34, height: 34, borderRadius: 10, alignItems: "center", justifyContent: "center" },
+  rowText: { flex: 1, fontSize: 15.5, fontWeight: "500" },
+  aiText: { fontWeight: "700" },
+  divider: { height: StyleSheet.hairlineWidth, marginVertical: 14, marginHorizontal: 8 },
 });
 
 export default Menu;

@@ -1,0 +1,13 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Fix merged overs (dry run)",
+      "type": "shell",
+      "command": "node fixMergedOvers.js",
+      "options": { "cwd": "${workspaceFolder}/backend-scripts" },
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
+    }
+  ]
+}

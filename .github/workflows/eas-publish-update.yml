@@ -1,0 +1,81 @@
+name: Publish app update (no Play review)
+
+# JavaScript, styling and image changes only. Anything native (new permissions,
+# native libraries, Expo upgrades) is refused below and has to go through
+# "EAS Deploy to Google Play".
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Who gets it: preview = test builds only, production = everyone"
+        type: choice
+        options:
+          - preview
+          - production
+        default: preview
+      message:
+        description: "What changed"
+        type: string
+        required: true
+      rollout_percentage:
+        description: "Percentage of users who get it (1 to 100)"
+        type: string
+        default: "100"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eas-publish-update-${{ inputs.channel }}
+
+jobs:
+  update:
+    name: Publish to ${{ inputs.channel }}
+    runs-on: ubuntu-latest
+    env:
+      CHANNEL: ${{ inputs.channel }}
+      MESSAGE: ${{ inputs.message }}
+      ROLLOUT: ${{ inputs.rollout_percentage }}
+
+    steps:
+      - name: Only publish to everyone from main
+        if: inputs.channel == 'production' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Production updates can only be published from main."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup EAS
+        uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check that an installed build can run this update
+        run: |
+          set -euo pipefail
+          runtime=$(npx expo-updates runtimeversion:resolve --platform android | jq -er .runtimeVersion)
+          builds=$(eas build:list --platform android --status finished --channel "$CHANNEL" \
+            --runtime-version "$runtime" --limit 1 --json --non-interactive | jq length)
+          if [ "$builds" -eq 0 ]; then
+            echo "::error::No $CHANNEL build matches this code (runtime $runtime). Native code changed, so release a new build first."
+            exit 1
+          fi
+          echo "Runtime $runtime matches a $CHANNEL build."
+
+      - name: Publish update
+        run: |
+          eas update --platform android --channel "$CHANNEL" --environment "$CHANNEL" \
+            --message "$MESSAGE" --rollout-percentage "$ROLLOUT" --non-interactive

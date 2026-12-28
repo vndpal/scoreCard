@@ -313,7 +313,7 @@ export default function RootLayout() {
                 <Stack.Screen
                   name="settings"
                   options={{
-                    headerTitle: "Settings",
+                    headerTitle: "Settings (test update 1)",
                     animation: "slide_from_right",
                   }}
                 />

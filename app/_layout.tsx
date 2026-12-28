@@ -20,7 +20,7 @@ import { STORAGE_ITEMS } from "@/constants/StorageItems";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getItem } from "@/utils/asyncStorage";
 import { Tournament } from "@/firebase/models/Tournament";
-import { View, Image, ActivityIndicator, Button } from "react-native";
+import { View, Image } from "react-native";
 import { getCrashlytics, log } from "@react-native-firebase/crashlytics";
 import { useUpdateCheck } from "@/hooks/useUpdateCheck";
 import { UpdateBanner } from "@/components/UpdateBanner";
@@ -348,8 +348,6 @@ export default function RootLayout() {
                 />
               </View>
             )}
-            {/* Temporary Crash Button for Testing */}
-            {/* <Button title="Crash" onPress={() => crashlytics().crash()} /> */}
             <CelebrationOverlay />
             <UpdateBanner
               isVisible={isUpdateAvailable}

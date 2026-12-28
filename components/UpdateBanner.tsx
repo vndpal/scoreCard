@@ -11,8 +11,9 @@ interface UpdateBannerProps {
 }
 
 /**
- * Floats over the screen, below the status bar. Android gives touches on the
- * status bar to the system, so nothing tappable can sit underneath it.
+ * Floats over the bottom of the screen, above the phone's navigation bar. It is
+ * kept short enough to cover the tab bar but not the scoring buttons above it,
+ * so nobody restarts the app by accident while entering a ball.
  */
 export const UpdateBanner: React.FC<UpdateBannerProps> = ({
   isVisible,
@@ -30,7 +31,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
 
   return (
     <View
-      style={[styles.position, { top: insets.top + 8 }]}
+      style={[styles.position, { bottom: insets.bottom + 4 }]}
       pointerEvents="box-none"
     >
       <Surface
@@ -49,17 +50,15 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
             style={{ color: theme.colors.onSurfaceVariant }}
           >
             {hasFailed
-              ? "Check your internet and retry."
+              ? "Check your internet."
               : "Installing restarts the app."}
           </Text>
         </View>
-        <Button
-          mode="text"
-          onPress={() => setIsDismissed(true)}
-          disabled={isDownloading}
-        >
-          Later
-        </Button>
+        {!isDownloading && (
+          <Button mode="text" onPress={() => setIsDismissed(true)}>
+            Later
+          </Button>
+        )}
         <Button
           mode="contained"
           onPress={onUpdate}
@@ -85,7 +84,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     borderRadius: 16,
-    paddingVertical: 10,
+    paddingVertical: 8,
     paddingLeft: 16,
     paddingRight: 10,
     gap: 4,

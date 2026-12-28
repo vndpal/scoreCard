@@ -49,10 +49,14 @@ export async function clearStatsToken(): Promise<void> {
 }
 
 /** fetch with the club token; logs in again once if the token has expired. */
-async function authedFetch(clubName: string, path: string, init: RequestInit = {}, timeoutMs = 30000): Promise<Response> {
+async function authedFetch(clubName: string, path: string, init: RequestInit = {}, timeoutMs = 30000, signal?: AbortSignal): Promise<Response> {
   const call = async (token: string) => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const stop = () => controller.abort();
+    const timer = setTimeout(stop, timeoutMs);
+    // React Native has no AbortSignal.any, so pass the caller's stop on by hand.
+    if (signal?.aborted) stop();
+    signal?.addEventListener("abort", stop);
     try {
       return await fetch(`${STATS_SITE}${path}`, {
         ...init,
@@ -61,6 +65,7 @@ async function authedFetch(clubName: string, path: string, init: RequestInit = {
       });
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
     }
   };
   let token = (await AsyncStorage.getItem(TOKEN_KEY)) ?? (await loginToStats(clubName));
@@ -110,8 +115,11 @@ export interface AiAnswer {
   charts: AiChart[];
 }
 
-/** Asks ScoreCard AI. Answers can take close to a minute when the AI is busy. */
-export async function askScorecardAi(clubName: string, messages: AiMessage[], lang: AiLang): Promise<AiAnswer> {
+/**
+ * Asks ScoreCard AI. Answers can take close to a minute when the AI is busy.
+ * Aborting `signal` ends the request, and the website stops working on it.
+ */
+export async function askScorecardAi(clubName: string, messages: AiMessage[], lang: AiLang, signal?: AbortSignal): Promise<AiAnswer> {
   let res: Response;
   try {
     res = await authedFetch(
@@ -119,6 +127,7 @@ export async function askScorecardAi(clubName: string, messages: AiMessage[], la
       "/api/ai/chat",
       { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages, lang }) },
       65000,
+      signal,
     );
   } catch (e) {
     if (e instanceof StatsApiError) throw e;

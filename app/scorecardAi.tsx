@@ -67,6 +67,8 @@ interface Strings {
   showSql: string;
   hideSql: string;
   retry: string;
+  stop: string;
+  stopped: string;
   errLimit: string;
   errSetup: string;
   errGeneric: string;
@@ -89,6 +91,8 @@ const EN: Strings = {
   showSql: "Show SQL",
   hideSql: "Hide SQL",
   retry: "Try again",
+  stop: "Stop answer",
+  stopped: "You stopped this answer.",
   errLimit: "Too many questions right now. Please try again in a while.",
   errSetup: "ScoreCard AI is not set up yet.",
   errGeneric: "Something went wrong. Please try again.",
@@ -113,6 +117,8 @@ const TEXT: Record<AiLang, Strings> = {
     showSql: "SQL देखें",
     hideSql: "SQL छिपाएँ",
     retry: "फिर से कोशिश करें",
+    stop: "जवाब रोकें",
+    stopped: "आपने यह जवाब रोक दिया।",
     errLimit: "अभी बहुत सारे सवाल पूछे गए हैं। थोड़ी देर बाद फिर कोशिश करें।",
     errSetup: "ScoreCard AI अभी तैयार नहीं है।",
     errGeneric: "कुछ गड़बड़ हो गई। कृपया फिर से कोशिश करें।",
@@ -134,6 +140,8 @@ const TEXT: Record<AiLang, Strings> = {
     showSql: "SQL पहा",
     hideSql: "SQL लपवा",
     retry: "पुन्हा प्रयत्न करा",
+    stop: "उत्तर थांबवा",
+    stopped: "तुम्ही हे उत्तर थांबवले.",
     errLimit: "सध्या खूप प्रश्न विचारले गेले आहेत. थोड्या वेळाने पुन्हा प्रयत्न करा.",
     errSetup: "ScoreCard AI अजून तयार नाही.",
     errGeneric: "काहीतरी चूक झाली. कृपया पुन्हा प्रयत्न करा.",
@@ -150,7 +158,9 @@ interface ChatItem extends AiMessage {
   queries?: string[];
   charts?: AiChart[];
   error?: boolean;
-  /** For an error: the question to send again. */
+  /** The person stopped this answer: a quiet note, handled like an error otherwise. */
+  stopped?: boolean;
+  /** For an error or a stopped answer: the question to send again. */
   retry?: string;
 }
 
@@ -240,6 +250,7 @@ export default function ScorecardAiScreen() {
   const [listening, setListening] = useState(false);
   const [micError, setMicError] = useState("");
   const baseRef = useRef(""); // text already in the box when listening started
+  const runRef = useRef<{ controller: AbortController; question: string } | null>(null); // the question being answered now
   const t = TEXT[lang];
   const TEXT_REF = useRef(t);
   TEXT_REF.current = t;
@@ -348,7 +359,25 @@ export default function ScorecardAiScreen() {
     AsyncStorage.setItem(LANG_KEY, l).catch(() => {});
   };
 
+  /** Drops the running question: its answer never shows, and the website stops working on it. */
+  const cancelRun = useCallback(() => {
+    runRef.current?.controller.abort();
+    runRef.current = null;
+    setBusy(false);
+  }, []);
+  // Leaving the screen or changing club stops the answer too.
+  useEffect(() => cancelRun, [cancelRun, chatKey]);
+
+  const stopAnswer = () => {
+    const run = runRef.current;
+    if (!run) return;
+    cancelRun();
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setMessages((m) => [...m, { role: "assistant", text: "", error: true, stopped: true, retry: run.question }]);
+  };
+
   const newChat = () => {
+    cancelRun();
     setMessages([]);
     setInput("");
     AsyncStorage.removeItem(chatKey).catch(() => {});
@@ -363,20 +392,31 @@ export default function ScorecardAiScreen() {
       Keyboard.dismiss(); // so the answer has the whole screen
       setInput("");
       setStoryQuestion(null);
-      const earlier = messages.filter((m) => !m.error).slice(-SEND_HISTORY);
+      const kept = messages.filter((m) => !m.error);
+      // A stopped question stays on screen; asking it again must not show it twice.
+      const last = kept[kept.length - 1];
+      if (last?.role === "user" && last.text === question) kept.pop();
+      const earlier = kept.slice(-SEND_HISTORY);
       const history: AiMessage[] = [...earlier.map(({ role, text: tx }) => ({ role, text: tx })), { role: "user", text: question }];
-      setMessages((m) => [...m.filter((x) => !x.error), { role: "user", text: question }]);
+      setMessages([...kept, { role: "user", text: question }]);
+      const run = { controller: new AbortController(), question };
+      runRef.current = run;
       setBusy(true);
       try {
-        const res = await askScorecardAi(club.name, history, lang);
+        const res = await askScorecardAi(club.name, history, lang, run.controller.signal);
+        if (runRef.current !== run) return; // stopped, or a new chat was started
         setMessages((m) => [...m, { role: "assistant", text: res.answer, queries: res.queries, charts: res.charts }]);
       } catch (e) {
+        if (runRef.current !== run) return;
         const status = e instanceof StatsApiError ? e.status : 0;
         const msg = status === 429 ? t.errLimit : status === 503 ? t.errSetup : e instanceof Error && e.message ? e.message : t.errGeneric;
         // Drop the unanswered question; the error offers to send it again.
         setMessages((m) => [...m.slice(0, -1), { role: "assistant", text: msg, error: true, retry: question }]);
       } finally {
-        setBusy(false);
+        if (runRef.current === run) {
+          runRef.current = null;
+          setBusy(false);
+        }
       }
     },
     [busy, club?.name, lang, listening, messages, t],
@@ -479,7 +519,7 @@ export default function ScorecardAiScreen() {
                 <View key={i}>
                   {m.error ? (
                     <View>
-                      <Text style={{ color: c.error, fontSize: 15, lineHeight: 22 }}>{m.text}</Text>
+                      <Text style={{ color: m.stopped ? c.muted : c.error, fontSize: 15, lineHeight: 22 }}>{m.stopped ? t.stopped : m.text}</Text>
                       {m.retry && (
                         <TouchableOpacity onPress={() => ask(m.retry!)} disabled={busy} style={[styles.retry, { borderColor: c.line }]}>
                           <Ionicons name="refresh" size={14} color={c.text} />
@@ -534,13 +574,13 @@ export default function ScorecardAiScreen() {
             </TouchableOpacity>
           )}
           <TouchableOpacity
-            onPress={() => ask(input)}
-            disabled={!canSend}
-            style={[styles.send, { backgroundColor: canSend ? c.send : c.line }]}
-            accessibilityLabel="Send"
+            onPress={busy ? stopAnswer : () => ask(input)}
+            disabled={!busy && !canSend}
+            style={[styles.send, { backgroundColor: busy || canSend ? c.send : c.line }]}
+            accessibilityLabel={busy ? t.stop : "Send"}
             hitSlop={6}
           >
-            <Ionicons name="arrow-up" size={19} color={canSend ? c.sendIcon : c.faint} />
+            <Ionicons name={busy ? "stop" : "arrow-up"} size={busy ? 16 : 19} color={busy || canSend ? c.sendIcon : c.faint} />
           </TouchableOpacity>
         </View>
       </View>

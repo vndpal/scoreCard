@@ -77,5 +77,11 @@ jobs:
 
       - name: Publish update
         run: |
+          set -euo pipefail
+          rollout=()
+          # EAS only accepts a percentage for a partial rollout; everyone is the default.
+          if [ "$ROLLOUT" != "100" ]; then
+            rollout=(--rollout-percentage "$ROLLOUT")
+          fi
           eas update --platform android --channel "$CHANNEL" --environment "$CHANNEL" \
-            --message "$MESSAGE" --rollout-percentage "$ROLLOUT" --non-interactive
+            --message "$MESSAGE" "${rollout[@]}" --non-interactive

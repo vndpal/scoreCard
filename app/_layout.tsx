@@ -37,7 +37,7 @@ export default function RootLayout() {
 
   const { theme } = useMaterial3Theme();
   const { settings } = useSettings();
-  const { isUpdateAvailable, isDownloading, downloadAndRestart } =
+  const { isUpdateAvailable, isDownloading, hasFailed, downloadAndRestart } =
     useUpdateCheck();
 
   const [customTheme, setTheme] = useState(
@@ -192,11 +192,6 @@ export default function RootLayout() {
         >
           <CelebrationProvider>
           <View style={{ flex: 1 }}>
-            <UpdateBanner
-              isVisible={isUpdateAvailable}
-              onUpdate={handleUpdatePress}
-              isDownloading={isDownloading}
-            />
             {isAppInitialized ? (
               <Stack>
                 <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
@@ -356,6 +351,12 @@ export default function RootLayout() {
             {/* Temporary Crash Button for Testing */}
             {/* <Button title="Crash" onPress={() => crashlytics().crash()} /> */}
             <CelebrationOverlay />
+            <UpdateBanner
+              isVisible={isUpdateAvailable}
+              onUpdate={handleUpdatePress}
+              isDownloading={isDownloading}
+              hasFailed={hasFailed}
+            />
           </View>
           </CelebrationProvider>
         </AppContextProvider>

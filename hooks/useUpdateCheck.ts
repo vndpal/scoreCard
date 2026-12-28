@@ -9,10 +9,12 @@ import * as Updates from "expo-updates";
 export const useUpdateCheck = () => {
   const { isUpdateAvailable, isUpdatePending } = Updates.useUpdates();
   const [isDownloading, setIsDownloading] = useState(false);
+  const [hasFailed, setHasFailed] = useState(false);
 
   const downloadAndRestart = async () => {
     try {
       setIsDownloading(true);
+      setHasFailed(false);
       if (!isUpdatePending) {
         await Updates.fetchUpdateAsync();
       }
@@ -20,12 +22,14 @@ export const useUpdateCheck = () => {
     } catch (error) {
       console.error("Error installing update:", error);
       setIsDownloading(false);
+      setHasFailed(true);
     }
   };
 
   return {
     isUpdateAvailable: isUpdateAvailable || isUpdatePending,
     isDownloading,
+    hasFailed,
     downloadAndRestart,
   };
 };

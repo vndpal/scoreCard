@@ -1,83 +1,127 @@
-import React from "react";
-import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
-import { useTheme } from "react-native-paper";
+import React, { useEffect, useState } from "react";
+import { StyleSheet, View } from "react-native";
+import { Button, Surface, Text, useTheme } from "react-native-paper";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 interface UpdateBannerProps {
   isVisible: boolean;
   onUpdate: () => void;
   isDownloading?: boolean;
+  hasFailed?: boolean;
 }
 
+// The card can appear right under a thumb that is entering a ball, so its
+// buttons ignore taps for a moment to avoid an accidental restart.
+const TAP_GUARD_MS = 800;
+
+/**
+ * Sits over the scoring buttons and blocks the screen behind it, so the scorer
+ * picks Later or Update before entering anything else.
+ */
 export const UpdateBanner: React.FC<UpdateBannerProps> = ({
   isVisible,
   onUpdate,
   isDownloading = false,
+  hasFailed = false,
 }) => {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const [isDismissed, setIsDismissed] = useState(false);
+  const [canTap, setCanTap] = useState(false);
+  const isShown = isVisible && !isDismissed;
 
-  if (!isVisible) {
+  useEffect(() => {
+    if (!isShown) {
+      return;
+    }
+    const timer = setTimeout(() => setCanTap(true), TAP_GUARD_MS);
+    return () => clearTimeout(timer);
+  }, [isShown]);
+
+  if (!isShown) {
     return null;
   }
 
+  const handleLater = () => {
+    if (canTap) {
+      setIsDismissed(true);
+    }
+  };
+
+  const handleUpdate = () => {
+    if (canTap) {
+      onUpdate();
+    }
+  };
+
   return (
     <View
-      style={[
-        styles.container,
-        { backgroundColor: theme.colors.primary },
-      ]}
+      style={[styles.backdrop, { paddingBottom: insets.bottom + 12 }]}
+      onStartShouldSetResponder={() => true}
+      accessibilityViewIsModal
     >
-      <View style={styles.content}>
-        <Text style={[styles.message, { color: theme.colors.onPrimary }]}>
-          New update available! Tap to install.
-        </Text>
-      </View>
-      <TouchableOpacity
-        onPress={onUpdate}
-        disabled={isDownloading}
+      <Surface
+        elevation={4}
         style={[
-          styles.button,
-          {
-            backgroundColor: theme.colors.onPrimary,
-            opacity: isDownloading ? 0.6 : 1,
-          },
+          styles.card,
+          { backgroundColor: theme.colors.elevation.level3 },
         ]}
       >
-        <Text
-          style={[
-            styles.buttonText,
-            { color: theme.colors.primary },
-          ]}
-        >
-          {isDownloading ? "Installing..." : "Update"}
+        <Text variant="titleMedium">
+          {hasFailed ? "Update didn't install" : "Update ready"}
         </Text>
-      </TouchableOpacity>
+        <Text
+          variant="bodyMedium"
+          style={{ color: theme.colors.onSurfaceVariant }}
+        >
+          {hasFailed
+            ? "Check your internet and try again."
+            : "Installing restarts the app. If you choose Later, it installs the next time you open ScoreCard."}
+        </Text>
+        <View style={styles.actions}>
+          <Button
+            mode="outlined"
+            style={styles.button}
+            onPress={handleLater}
+            disabled={isDownloading}
+          >
+            Later
+          </Button>
+          <Button
+            mode="contained"
+            style={styles.button}
+            onPress={handleUpdate}
+            loading={isDownloading}
+            disabled={isDownloading}
+          >
+            {isDownloading ? "Updating" : "Update"}
+          </Button>
+        </View>
+      </Surface>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
-  container: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
+  backdrop: {
+    ...StyleSheet.absoluteFillObject,
+    justifyContent: "flex-end",
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    backgroundColor: "rgba(0, 0, 0, 0.4)",
+    zIndex: 10,
+    elevation: 10,
+  },
+  card: {
+    borderRadius: 20,
+    padding: 20,
     gap: 8,
   },
-  content: {
-    flex: 1,
-  },
-  message: {
-    fontSize: 14,
-    fontWeight: "500",
+  actions: {
+    flexDirection: "row",
+    gap: 12,
+    marginTop: 8,
   },
   button: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 6,
-  },
-  buttonText: {
-    fontWeight: "600",
-    fontSize: 12,
+    flex: 1,
   },
 });

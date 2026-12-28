@@ -1,83 +1,96 @@
-import React from "react";
-import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
-import { useTheme } from "react-native-paper";
+import React, { useState } from "react";
+import { StyleSheet, View } from "react-native";
+import { Button, Surface, Text, useTheme } from "react-native-paper";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 interface UpdateBannerProps {
   isVisible: boolean;
   onUpdate: () => void;
   isDownloading?: boolean;
+  hasFailed?: boolean;
 }
 
+/**
+ * Floats over the screen, below the status bar. Android gives touches on the
+ * status bar to the system, so nothing tappable can sit underneath it.
+ */
 export const UpdateBanner: React.FC<UpdateBannerProps> = ({
   isVisible,
   onUpdate,
   isDownloading = false,
+  hasFailed = false,
 }) => {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const [isDismissed, setIsDismissed] = useState(false);
 
-  if (!isVisible) {
+  if (!isVisible || isDismissed) {
     return null;
   }
 
   return (
     <View
-      style={[
-        styles.container,
-        { backgroundColor: theme.colors.primary },
-      ]}
+      style={[styles.position, { top: insets.top + 8 }]}
+      pointerEvents="box-none"
     >
-      <View style={styles.content}>
-        <Text style={[styles.message, { color: theme.colors.onPrimary }]}>
-          New update available! Tap to install.
-        </Text>
-      </View>
-      <TouchableOpacity
-        onPress={onUpdate}
-        disabled={isDownloading}
+      <Surface
+        elevation={4}
         style={[
-          styles.button,
-          {
-            backgroundColor: theme.colors.onPrimary,
-            opacity: isDownloading ? 0.6 : 1,
-          },
+          styles.card,
+          { backgroundColor: theme.colors.elevation.level3 },
         ]}
       >
-        <Text
-          style={[
-            styles.buttonText,
-            { color: theme.colors.primary },
-          ]}
+        <View style={styles.content}>
+          <Text variant="titleSmall">
+            {hasFailed ? "Update didn't install" : "Update ready"}
+          </Text>
+          <Text
+            variant="bodySmall"
+            style={{ color: theme.colors.onSurfaceVariant }}
+          >
+            {hasFailed
+              ? "Check your internet and retry."
+              : "Installing restarts the app."}
+          </Text>
+        </View>
+        <Button
+          mode="text"
+          onPress={() => setIsDismissed(true)}
+          disabled={isDownloading}
         >
-          {isDownloading ? "Installing..." : "Update"}
-        </Text>
-      </TouchableOpacity>
+          Later
+        </Button>
+        <Button
+          mode="contained"
+          onPress={onUpdate}
+          loading={isDownloading}
+          disabled={isDownloading}
+        >
+          {isDownloading ? "Updating" : "Update"}
+        </Button>
+      </Surface>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
-  container: {
+  position: {
+    position: "absolute",
+    left: 12,
+    right: 12,
+    zIndex: 10,
+    elevation: 10,
+  },
+  card: {
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "center",
-    paddingHorizontal: 12,
+    borderRadius: 16,
     paddingVertical: 10,
-    gap: 8,
+    paddingLeft: 16,
+    paddingRight: 10,
+    gap: 4,
   },
   content: {
     flex: 1,
-  },
-  message: {
-    fontSize: 14,
-    fontWeight: "500",
-  },
-  button: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 6,
-  },
-  buttonText: {
-    fontWeight: "600",
-    fontSize: 12,
   },
 });

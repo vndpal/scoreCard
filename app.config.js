@@ -17,6 +17,14 @@ module.exports = {
     name: "ScoreCard",
     slug: "ScoreCard",
     version: "1.0.0",
+    // Over the air updates only reach builds whose native code matches. The
+    // fingerprint changes by itself whenever native code or permissions change.
+    runtimeVersion: {
+      policy: "fingerprint",
+    },
+    updates: {
+      url: "https://u.expo.dev/a1bad669-b66a-4e6d-98e4-e9efd3472523",
+    },
     orientation: "portrait",
     icon: "./assets/images/logo.png",
     scheme: "myapp",

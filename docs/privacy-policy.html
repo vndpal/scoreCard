@@ -56,6 +56,7 @@
   <li>If you use ScoreCard AI, the questions you ask are sent to Google's Gemini AI or Anthropic's Claude AI to be answered. Using it is optional.</li>
   <li>The microphone is used only while you are speaking a question to ScoreCard AI. ScoreCard does not record or store your voice.</li>
   <li>It sends anonymous crash reports to help fix bugs.</li>
+  <li>It counts how often Year in Review stories and ScoreCard AI are used, without knowing who you are.</li>
   <li>It does not sell data and does not show ads.</li>
 </ul>
 
@@ -121,6 +122,14 @@
     service. This check sends basic technical information, such as the app version
     and platform, so the right update can be delivered.
   </li>
+  <li>
+    <strong>Usage counts.</strong> When you open a Year in Review story or ask
+    ScoreCard AI a question, in the app or on the ScoreCard website, a count is saved
+    with the time, the club, whether it came from the app or a browser, which story was
+    opened, and a random identifier that tells one device from another. The identifier is
+    not linked to your name. The text of your questions, your IP address and your device
+    details are not saved with these counts. Only the developer can see them.
+  </li>
 </ul>
 
 <h2>Information stored on your device</h2>
@@ -136,6 +145,7 @@
   <li>To produce club statistics and match recaps from the cricket data.</li>
   <li>To answer the questions you ask ScoreCard AI.</li>
   <li>To find and fix crashes and improve stability.</li>
+  <li>To understand how much Year in Review and ScoreCard AI are used.</li>
 </ul>
 <p>Information is not used for advertising, and it is not sold or rented to anyone.</p>
 
@@ -173,6 +183,7 @@
   Cricket data is kept for as long as the club uses ScoreCard, so that match
   history and career statistics remain available. Crash reports are kept by
   Firebase Crashlytics for a limited period and then deleted automatically.
+  Usage counts are kept in Google Firebase until the developer deletes them.
 </p>
 <p>
   You can delete players, teams and matches from within the app. To ask for a

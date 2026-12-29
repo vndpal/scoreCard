@@ -35,7 +35,7 @@
 <body>
 <main>
 <h1>Privacy Policy for ScoreCard</h1>
-<p class="meta">Effective date: 28 December 2026</p>
+<p class="meta">Effective date: 29 December 2026</p>
 
 <p>
   This privacy policy explains how the <strong>ScoreCard</strong> Android app
@@ -53,7 +53,7 @@
   <li>ScoreCard has no user accounts and no sign-in.</li>
   <li>It does not collect your email address, phone number, contacts, location, photos or payment details.</li>
   <li>It stores the cricket data you enter (club, team and player names, match scores and statistics) so the app can work.</li>
-  <li>If you use ScoreCard AI, the questions you ask are sent to Google's Gemini AI to be answered. Using it is optional.</li>
+  <li>If you use ScoreCard AI, the questions you ask are sent to Google's Gemini AI or Anthropic's Claude AI to be answered. Using it is optional.</li>
   <li>The microphone is used only while you are speaking a question to ScoreCard AI. ScoreCard does not record or store your voice.</li>
   <li>It sends anonymous crash reports to help fix bugs.</li>
   <li>It does not sell data and does not show ads.</li>
@@ -85,11 +85,13 @@
     <strong>Your questions.</strong> When you send a question, the question, up to
     12 earlier messages from the same chat and your club name are sent to the
     ScoreCard website. The website sends the messages, with the club's cricket data needed to
-    answer them (such as player names and statistics), to Google's Gemini API,
+    answer them (such as player names and statistics), to Google's Gemini API or Anthropic's Claude API,
     which writes the answer. Google may use these questions and answers to improve
-    its products, and human reviewers may read them. Please do not type or speak
+    its products, and human reviewers may read them. Anthropic does not use
+    them to train its AI by default, and normally deletes them within 30 days. Please do not type or speak
     personal or confidential information in ScoreCard AI.
-    <a href="https://ai.google.dev/gemini-api/terms">Gemini API terms</a>
+    <a href="https://ai.google.dev/gemini-api/terms">Gemini API terms</a>,
+    <a href="https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data">how long Anthropic keeps data</a>
   </li>
   <li>
     <strong>Your chat history.</strong> The chat is saved on your device so you can
@@ -144,6 +146,7 @@
   <li><strong>Google BigQuery</strong> (Google Cloud), where a copy of the cricket data is kept to calculate statistics. <a href="https://cloud.google.com/terms/cloud-privacy-notice">Google Cloud privacy notice</a></li>
   <li><strong>Vercel</strong>, which hosts the ScoreCard website and services used for Year in Review, ScoreCard AI and Player of the Match. <a href="https://vercel.com/legal/privacy-policy">Vercel privacy policy</a></li>
   <li><strong>Google Gemini API</strong>, for answering ScoreCard AI questions, as described above.</li>
+  <li><strong>Anthropic Claude API</strong>, for answering ScoreCard AI questions, as described above. <a href="https://www.anthropic.com/legal/privacy">Anthropic privacy policy</a></li>
   <li><strong>Expo</strong> (EAS Update), for delivering app updates. <a href="https://expo.dev/privacy">Expo privacy policy</a></li>
 </ul>
 <p>

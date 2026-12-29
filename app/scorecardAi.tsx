@@ -245,6 +245,7 @@ export default function ScorecardAiScreen() {
   const [messages, setMessages] = useState<ChatItem[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [partial, setPartial] = useState(""); // the answer so far, while it is being written
   const scrollRef = useRef<ScrollView>(null);
   const inputRef = useRef<TextInput>(null);
   const [listening, setListening] = useState(false);
@@ -364,6 +365,7 @@ export default function ScorecardAiScreen() {
     runRef.current?.controller.abort();
     runRef.current = null;
     setBusy(false);
+    setPartial("");
   }, []);
   // Leaving the screen or changing club stops the answer too.
   useEffect(() => cancelRun, [cancelRun, chatKey]);
@@ -403,7 +405,9 @@ export default function ScorecardAiScreen() {
       runRef.current = run;
       setBusy(true);
       try {
-        const res = await askScorecardAi(club.name, history, lang, run.controller.signal);
+        const res = await askScorecardAi(club.name, history, lang, run.controller.signal, (text) => {
+          if (runRef.current === run) setPartial(text);
+        });
         if (runRef.current !== run) return; // stopped, or a new chat was started
         setMessages((m) => [...m, { role: "assistant", text: res.answer, queries: res.queries, charts: res.charts }]);
       } catch (e) {
@@ -416,6 +420,7 @@ export default function ScorecardAiScreen() {
         if (runRef.current === run) {
           runRef.current = null;
           setBusy(false);
+          setPartial("");
         }
       }
     },
@@ -472,7 +477,7 @@ export default function ScorecardAiScreen() {
         contentContainerStyle={empty ? styles.emptyWrap : styles.chat}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="interactive"
-        onContentSizeChange={() => !empty && scrollRef.current?.scrollToEnd({ animated: true })}
+        onContentSizeChange={() => !empty && scrollRef.current?.scrollToEnd({ animated: !partial })}
       >
         {empty ? (
           <View>
@@ -539,7 +544,8 @@ export default function ScorecardAiScreen() {
                 </View>
               ),
             )}
-            {busy && <Thinking label={t.thinking} color={c.muted} />}
+            {busy && !!partial && <AiMarkdown text={partial} colors={{ text: c.text, muted: c.muted, line: c.line, codeBg: c.pill }} />}
+            {busy && !partial && <Thinking label={t.thinking} color={c.muted} />}
           </>
         )}
       </ScrollView>

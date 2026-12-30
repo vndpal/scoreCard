@@ -2,7 +2,9 @@
 // on the website shows up here without an app update.
 // Route params: p = a player id, "club" for the club's season, or none for the name list.
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, BackHandler, Linking, Share, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, Alert, BackHandler, Linking, Share, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import * as FileSystem from "expo-file-system/legacy";
+import * as Sharing from "expo-sharing";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -15,12 +17,25 @@ type PageMessage =
   | { type: "ready" }
   | { type: "openAi"; question: string }
   | { type: "share"; title: string; url: string }
+  | { type: "shareImage"; name: string; data: string } // a PNG, base64
   | { type: "storyOpened"; id: string }
   | { type: "storyClosed" };
 
 const DARK = "#15130F";
 const CREAM = "#EFE9DD";
 const GOLD = "#E9B949";
+
+// Opens the phone's share options with a picture of one slide.
+async function sharePicture(name: string, data: string) {
+  try {
+    const path = `${FileSystem.cacheDirectory}${name.replace(/[^\p{L}\p{N}.-]/gu, "") || "slide.png"}`;
+    await FileSystem.writeAsStringAsync(path, data, { encoding: "base64" });
+    await Sharing.shareAsync(path, { mimeType: "image/png", UTI: "public.png", dialogTitle: "Share this slide" });
+  } catch (e) {
+    console.error("Year in Review picture share error", e);
+    Alert.alert("Could not share", "The picture could not be shared. Please try again.");
+  }
+}
 
 export default function YearInReviewScreen() {
   const { club } = useAppContext();
@@ -72,6 +87,8 @@ export default function YearInReviewScreen() {
         router.push({ pathname: "/scorecardAi", params: { q: msg.question } } as any);
       } else if (msg.type === "share") {
         Share.share({ message: `${msg.title}\n${msg.url}` });
+      } else if (msg.type === "shareImage") {
+        sharePicture(msg.name, msg.data);
       }
     },
     [router],
@@ -106,6 +123,9 @@ export default function YearInReviewScreen() {
         source={{ uri: url }}
         style={styles.full}
         onMessage={onMessage}
+        // Tells the page this version can share pictures ("shareImage"). The page
+        // hides its Share button on slides in versions without this.
+        applicationNameForUserAgent="ScoreCardApp/2"
         // Only the stats site opens inside the app (it is the only page whose
         // messages the app should trust). Any other link opens in the browser.
         originWhitelist={["https://*"]}

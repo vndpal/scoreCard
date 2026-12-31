@@ -6,7 +6,7 @@ const player = (playerId: string, over: Partial<playerCareerStats>) =>
 const stat = (d: keyof typeof STATS, key: string) =>
   STATS[d].find((s) => s.key === key)!;
 const order = (r: ReturnType<typeof rankPlayers>) =>
-  r.players.map((p) => [p.row.playerId, p.rank]);
+  r.map((p) => [p.row.playerId, p.rank]);
 
 describe("rankPlayers", () => {
   it("ranks by the stat, shares a rank when level, and splits ties by strike rate", () => {
@@ -24,7 +24,7 @@ describe("rankPlayers", () => {
     ]);
   });
 
-  it("puts the lowest economy first and leaves out players who never bowled", () => {
+  it("puts the lowest economy first and keeps players who never bowled at the end", () => {
     const rows = [
       player("never", { overs: 0, ballsBowled: 0, bowlingEconomy: NaN }),
       player("dear", { overs: 10, ballsBowled: 0, bowlingEconomy: 11 }),
@@ -34,39 +34,26 @@ describe("rankPlayers", () => {
     expect(order(r)).toEqual([
       ["tight", 1],
       ["dear", 2],
+      ["never", null],
     ]);
-    expect(r.absent.map((p) => p.playerId)).toEqual(["never"]);
   });
 
-  it("does not let one lucky ball lead the strike rate list", () => {
+  it("ranks everyone on strike rate, however few balls they faced", () => {
     const rows = [
-      player("oneBall", { runs: 6, ballsFaced: 1, strikeRate: 600 }),
       player("regular", { runs: 90, ballsFaced: 45, strikeRate: 200 }),
+      player("oneBall", { runs: 6, ballsFaced: 1, strikeRate: 600 }),
     ];
-    const r = rankPlayers(rows, "batting", stat("batting", "strikeRate"));
-    expect(order(r)).toEqual([
-      ["regular", 1],
-      ["oneBall", null],
+    expect(
+      order(rankPlayers(rows, "batting", stat("batting", "strikeRate"))),
+    ).toEqual([
+      ["oneBall", 1],
+      ["regular", 2],
     ]);
-    expect(r.minBalls).toBe(30);
-  });
-
-  it("drops the minimum while nobody has reached it", () => {
-    const rows = [
-      player("a", { runs: 6, ballsFaced: 6, strikeRate: 100 }),
-      player("b", { runs: 12, ballsFaced: 6, strikeRate: 200 }),
-    ];
-    const r = rankPlayers(rows, "batting", stat("batting", "strikeRate"));
-    expect(order(r)).toEqual([
-      ["b", 1],
-      ["a", 2],
-    ]);
-    expect(r.minBalls).toBe(0);
   });
 
   it("copes with old records that have no fielding or win fields", () => {
     const row = player("old", { runs: 5, ballsFaced: 5, matchesWon: NaN });
-    expect(rankPlayers([row], "fielding", stat("fielding", "fielding")).players).toEqual([]);
+    expect(order(rankPlayers([row], "fielding", stat("fielding", "fielding")))).toEqual([["old", null]]);
     expect(displayStat(stat("batting", "matchesWon"), row)).toBe("0");
   });
 });

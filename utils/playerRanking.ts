@@ -4,20 +4,17 @@ export type Discipline = "batting" | "bowling" | "fielding";
 
 export type StatDef = {
   key: string;
-  /** On the chip. */
+  /** Column heading. */
   label: string;
-  /** Above the leader, e.g. "Most runs". */
-  leader: string;
+  /** What the heading stands for, read out by screen readers. */
+  name: string;
+  /** Share of the row's width; every column has to fit a phone. */
+  width: number;
   value: (row: playerCareerStats) => number;
   format?: (row: playerCareerStats) => string;
-  /** A lower number is the better one (economy). */
+  /** The lower number is listed first (economy, runs given). */
   lowerIsBetter?: boolean;
-  /** An average rather than a count, so it needs a minimum to be fair. */
-  isRate?: boolean;
 };
-
-/** Same minimum the stats website uses for its strike rate and economy lists. */
-export const MIN_BALLS_FOR_RATES = 30;
 
 const num = (v: unknown) =>
   typeof v === "number" && Number.isFinite(v) ? v : 0;
@@ -37,75 +34,92 @@ export const formatRate = (value: number, digits: number) =>
 const count = (
   key: keyof playerCareerStats,
   label: string,
-  leader: string,
-): StatDef => ({ key, label, leader, value: (row) => num(row[key]) });
+  name: string,
+  width: number,
+  lowerIsBetter = false,
+): StatDef => ({
+  key,
+  label,
+  name,
+  width,
+  lowerIsBetter,
+  value: (row) => num(row[key]),
+});
 
-const WINS = count("matchesWon", "Wins", "Most wins");
-const MATCHES = count("matches", "Matches", "Most matches");
+const FIELDING: StatDef = {
+  key: "fielding",
+  label: "Ct",
+  name: "Catches, run outs and stumpings",
+  width: 27,
+  value: fieldingTotal,
+};
+const WINS = count("matchesWon", "W", "Wins", 28);
+const MATCHES = count("matches", "M", "Matches", 28);
 
+/** Every stat, in column order. The first one is the default ranking. */
 export const STATS: Record<Discipline, StatDef[]> = {
   batting: [
-    count("runs", "Runs", "Most runs"),
+    count("runs", "Runs", "Runs", 39),
+    count("ballsFaced", "Balls", "Balls faced", 37),
     {
       key: "strikeRate",
-      label: "Strike rate",
-      leader: "Best strike rate",
+      label: "SR",
+      name: "Strike rate",
+      width: 47,
       value: (row) => num(row.strikeRate),
       format: (row) => formatRate(row.strikeRate, 1),
-      isRate: true,
     },
     {
       key: "average",
-      label: "Average",
-      leader: "Best average",
+      label: "Avg",
+      name: "Average",
+      width: 38,
       value: (row) => num(row.average),
       format: (row) => formatRate(row.average, 1),
-      isRate: true,
     },
-    count("sixes", "Sixes", "Most sixes"),
-    count("fours", "Fours", "Most fours"),
-    count("ballsFaced", "Balls", "Most balls faced"),
-    count("notOuts", "Not outs", "Most not outs"),
-    count("innings", "Innings", "Most innings"),
+    count("sixes", "6s", "Sixes", 29),
+    count("fours", "4s", "Fours", 29),
+    count("notOuts", "NO", "Not outs", 27),
+    count("innings", "Inn", "Innings", 30),
+    FIELDING,
     WINS,
     MATCHES,
   ],
   bowling: [
-    count("wickets", "Wickets", "Most wickets"),
-    {
-      key: "bowlingEconomy",
-      label: "Economy",
-      leader: "Best economy",
-      value: (row) => num(row.bowlingEconomy),
-      // Not formatRate: an economy of 0 is a real (and very good) one.
-      format: (row) => num(row.bowlingEconomy).toFixed(2),
-      lowerIsBetter: true,
-      isRate: true,
-    },
+    count("wickets", "Wkts", "Wickets", 38),
     {
       key: "overs",
       label: "Overs",
-      leader: "Most overs",
+      name: "Overs",
+      width: 42,
       value: ballsBowledTotal,
       format: formatOvers,
     },
-    count("runsConceded", "Runs given", "Most runs given"),
-    count("extras", "Extras", "Most extras"),
-    count("sixesConceded", "Sixes given", "Most sixes given"),
-    count("foursConceded", "Fours given", "Most fours given"),
+    {
+      key: "bowlingEconomy",
+      label: "Econ",
+      name: "Economy",
+      width: 46,
+      value: (row) => num(row.bowlingEconomy),
+      format: (row) =>
+        ballsBowledTotal(row) > 0 ? num(row.bowlingEconomy).toFixed(2) : "-",
+      lowerIsBetter: true,
+    },
+    count("runsConceded", "Runs", "Runs given", 40, true),
+    count("extras", "Ext", "Extras", 31, true),
+    count("sixesConceded", "6s", "Sixes given", 29, true),
+    count("foursConceded", "4s", "Fours given", 29, true),
+    FIELDING,
     WINS,
     MATCHES,
   ],
   fielding: [
-    {
-      key: "fielding",
-      label: "All",
-      leader: "Most dismissals",
-      value: fieldingTotal,
-    },
-    count("catches", "Catches", "Most catches"),
-    count("runOuts", "Run outs", "Most run outs"),
-    count("stumpings", "Stumpings", "Most stumpings"),
+    { ...FIELDING, label: "Total", name: "All dismissals", width: 22 },
+    count("catches", "Catches", "Catches", 27),
+    count("runOuts", "Run outs", "Run outs", 30),
+    count("stumpings", "Stumpings", "Stumpings", 36),
+    { ...WINS, label: "Wins", width: 20 },
+    { ...MATCHES, label: "Matches", width: 27 },
   ],
 };
 
@@ -138,51 +152,36 @@ const tieBreak = (
 
 export type RankedPlayer = {
   row: playerCareerStats;
-  /** Level players share a rank. null = too few balls to be ranked. */
+  /** Level players share a rank. null = nothing to rank them on yet. */
   rank: number | null;
 };
 
-export type Ranking = {
-  /** Best first; players with too few balls for a rate come last, unranked. */
-  players: RankedPlayer[];
-  /** Everyone with nothing to show for this discipline. */
-  absent: playerCareerStats[];
-  /** Balls needed to be ranked, or 0 when there is no minimum. */
-  minBalls: number;
-};
-
+/**
+ * Every player, best first. Those who never batted, bowled or fielded come
+ * last without a rank, so an empty economy can't lead the list.
+ */
 export const rankPlayers = (
   rows: playerCareerStats[],
   discipline: Discipline,
   stat: StatDef,
-): Ranking => {
-  const present = rows.filter((row) => tookPart(row, discipline));
-  const absent = rows.filter((row) => !tookPart(row, discipline));
-
-  const balls = (row: playerCareerStats) =>
-    discipline === "bowling" ? ballsBowledTotal(row) : num(row.ballsFaced);
-  // Early in a tournament nobody has reached the minimum yet; rank them all
-  // then rather than show a list without a leader.
-  const minBalls =
-    stat.isRate && present.some((row) => balls(row) >= MIN_BALLS_FOR_RATES)
-      ? MIN_BALLS_FOR_RATES
-      : 0;
-
-  const sorted = [...present].sort((a, b) => {
-    const diff = stat.value(b) - stat.value(a);
-    return (stat.lowerIsBetter ? -diff : diff) || tieBreak(a, b, discipline);
-  });
-  const qualified = sorted.filter((row) => balls(row) >= minBalls);
-  const short = sorted.filter((row) => balls(row) < minBalls);
+): RankedPlayer[] => {
+  const present = rows
+    .filter((row) => tookPart(row, discipline))
+    .sort((a, b) => {
+      const diff = stat.value(b) - stat.value(a);
+      return (stat.lowerIsBetter ? -diff : diff) || tieBreak(a, b, discipline);
+    });
 
   const players: RankedPlayer[] = [];
-  qualified.forEach((row, i) => {
+  present.forEach((row, i) => {
     const previous = players[i - 1];
     const level =
       previous && displayStat(stat, previous.row) === displayStat(stat, row);
     players.push({ row, rank: level ? previous.rank : i + 1 });
   });
-  short.forEach((row) => players.push({ row, rank: null }));
+  rows
+    .filter((row) => !tookPart(row, discipline))
+    .forEach((row) => players.push({ row, rank: null }));
 
-  return { players, absent, minBalls };
+  return players;
 };

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -30,9 +30,6 @@ import { TeamPlayerMapping } from "@/firebase/models/TeamPlayerMapping";
 import {
   Discipline,
   displayStat,
-  fieldingTotal,
-  formatOvers,
-  formatRate,
   RankedPlayer,
   rankPlayers,
   StatDef,
@@ -49,65 +46,8 @@ const DISCIPLINES: { key: Discipline; label: string }[] = [
 const ALL_TOURNAMENTS = { id: "all", name: "All tournaments" };
 type Period = { id: string; name: string };
 
-const count = (n: number, one: string, many = `${one}s`) =>
-  `${n || 0} ${n === 1 ? one : many}`;
-
-/** The two figures that give the big number its context. */
-const contextLine = (
-  row: playerCareerStats,
-  discipline: Discipline,
-  statKey: string,
-) => {
-  if (discipline === "batting") {
-    return statKey === "runs"
-      ? `${count(row.innings, "inning", "innings")} · SR ${formatRate(row.strikeRate, 1)}`
-      : `${count(row.runs, "run")} · ${count(row.ballsFaced, "ball")}`;
-  }
-  if (discipline === "bowling") {
-    return statKey === "wickets"
-      ? `${formatOvers(row)} overs · Econ ${formatRate(row.bowlingEconomy, 2)}`
-      : `${count(row.wickets, "wicket")} · ${formatOvers(row)} overs`;
-  }
-  return count(row.matches, "match", "matches");
-};
-
-const allFigures = (row: playerCareerStats, discipline: Discipline) => {
-  const shared: [string, string | number][] = [
-    ["Wins", `${row.matchesWon || 0} of ${row.matches || 0}`],
-  ];
-  if (discipline === "batting") {
-    return [
-      ["Runs", row.runs],
-      ["Balls", row.ballsFaced],
-      ["Strike rate", formatRate(row.strikeRate, 1)],
-      ["Average", formatRate(row.average, 1)],
-      ["Sixes", row.sixes],
-      ["Fours", row.fours],
-      ["Not outs", row.notOuts],
-      ["Innings", row.innings],
-      ...shared,
-    ] as [string, string | number][];
-  }
-  if (discipline === "bowling") {
-    return [
-      ["Wickets", row.wickets],
-      ["Overs", formatOvers(row)],
-      ["Economy", formatRate(row.bowlingEconomy, 2)],
-      ["Runs given", row.runsConceded],
-      ["Extras", row.extras],
-      ["Sixes given", row.sixesConceded],
-      ["Fours given", row.foursConceded],
-      ...shared,
-    ] as [string, string | number][];
-  }
-  return [
-    ["Catches", row.catches || 0],
-    ["Run outs", row.runOuts || 0],
-    ["Stumpings", row.stumpings || 0],
-    ["Total", fieldingTotal(row)],
-    ...shared,
-  ] as [string, string | number][];
-};
+/** `reversed` = worst first, after a second tap on the same heading. */
+type Sort = { key: string; reversed: boolean };
 
 const PlayerCareerSummary = () => {
   const { club, currentTournament, currentTheme } = useAppContext();
@@ -128,13 +68,12 @@ const PlayerCareerSummary = () => {
   const [attempt, setAttempt] = useState(0);
 
   const [discipline, setDiscipline] = useState<Discipline>("batting");
-  // Each tab remembers the stat picked on it.
-  const [statKeys, setStatKeys] = useState<Record<Discipline, string>>({
-    batting: "runs",
-    bowling: "wickets",
-    fielding: "fielding",
+  // Each tab remembers how it was sorted.
+  const [sorts, setSorts] = useState<Record<Discipline, Sort>>({
+    batting: { key: "runs", reversed: false },
+    bowling: { key: "wickets", reversed: false },
+    fielding: { key: "fielding", reversed: false },
   });
-  const [openPlayerId, setOpenPlayerId] = useState<string | null>(null);
   const [sheet, setSheet] = useState<"period" | "share" | null>(null);
 
   const [webViewContent, setWebViewContent] = useState<string | null>(null);
@@ -194,7 +133,6 @@ const PlayerCareerSummary = () => {
     (async () => {
       setHasFailed(false);
       setIsLoading(true);
-      setOpenPlayerId(null);
       try {
         const stats: playerCareerStats[] =
           periodId === ALL_TOURNAMENTS.id
@@ -219,28 +157,33 @@ const PlayerCareerSummary = () => {
     };
   }, [periodId, club.id, attempt]);
 
-  const statFor = (d: Discipline) =>
-    STATS[d].find((s) => s.key === statKeys[d]) ?? STATS[d][0];
-  const stat = statFor(discipline);
-  const ranking = useMemo(
-    () => rankPlayers(careerStats, discipline, stat),
-    [careerStats, discipline, stat],
-  );
-  const [leader, ...others] = ranking.players;
+  const sort = sorts[discipline];
+  const columns = STATS[discipline];
+  const inOrder = (d: Discipline) => {
+    const { key, reversed } = sorts[d];
+    const ranked = rankPlayers(
+      careerStats,
+      d,
+      STATS[d].find((s) => s.key === key) ?? STATS[d][0],
+    );
+    if (!reversed) return ranked;
+    // Players with nothing to show stay at the end either way.
+    return [
+      ...ranked.filter((p) => p.rank !== null).reverse(),
+      ...ranked.filter((p) => p.rank === null),
+    ];
+  };
 
   const nameOf = (id: string) => playersMap.get(id) || id;
 
-  const pickDiscipline = (next: Discipline) => {
-    setDiscipline(next);
-    setOpenPlayerId(null);
-  };
-  const pickStat = (key: string) => {
-    setStatKeys((keys) => ({ ...keys, [discipline]: key }));
-    setOpenPlayerId(null);
-  };
-  const toggleOpen = useCallback((id: string) => {
-    setOpenPlayerId((open) => (open === id ? null : id));
-  }, []);
+  const sortBy = (key: string) =>
+    setSorts((all) => ({
+      ...all,
+      [discipline]: {
+        key,
+        reversed: all[discipline].key === key && !all[discipline].reversed,
+      },
+    }));
   const retry = () => {
     setHasFailed(false);
     setIsLoading(true);
@@ -256,16 +199,11 @@ const PlayerCareerSummary = () => {
   const sharePicture = (type: PictureType) => {
     setSheet(null);
     setIsLoader(true);
-    // In the order shown on screen, with everyone else after.
-    const inOrder = (d: Discipline) => {
-      const { players, absent } = rankPlayers(careerStats, d, statFor(d));
-      return [...players.map((p) => p.row), ...absent];
-    };
     setWebViewContent(
       playerStatsPictureHtml({
         type,
-        batting: inOrder("batting"),
-        bowling: inOrder("bowling"),
+        batting: inOrder("batting").map((p) => p.row),
+        bowling: inOrder("bowling").map((p) => p.row),
         playersMap,
         playerTeamMap,
         tournamentName: period?.name ?? ALL_TOURNAMENTS.name,
@@ -320,103 +258,91 @@ const PlayerCareerSummary = () => {
     setWebViewContent(null);
   };
 
-  const teamAndContext = (row: playerCareerStats) =>
-    [playerTeamMap.get(row.playerId), contextLine(row, discipline, stat.key)]
-      .filter(Boolean)
-      .join(" · ");
-
   const renderPlayer = ({ item }: { item: RankedPlayer }) => {
     const { row, rank } = item;
-    const isOpen = openPlayerId === row.playerId;
-    return (
-      <View style={[styles.row, { borderBottomColor: c.rule }]}>
-        <Pressable
-          onPress={() => toggleOpen(row.playerId)}
-          android_ripple={{ color: c.accentSoft }}
-          style={styles.rowMain}
-          accessibilityRole="button"
-          accessibilityState={{ expanded: isOpen }}
-        >
-          <Text style={[styles.rank, { color: c.inkSoft }]}>{rank ?? "-"}</Text>
-          <View style={styles.rowText}>
-            <Text style={[styles.name, { color: c.ink }]} numberOfLines={1}>
-              {nameOf(row.playerId)}
-            </Text>
-            <Text style={[styles.context, { color: c.inkSoft }]} numberOfLines={1}>
-              {teamAndContext(row)}
-            </Text>
-          </View>
-          <Text
-            style={[styles.value, { color: rank === null ? c.inkSoft : c.ink }]}
-          >
-            {displayStat(stat, row)}
-          </Text>
-          <Icon
-            name={isOpen ? "chevron-up" : "chevron-down"}
-            size={18}
-            color={c.inkFaint}
-          />
-        </Pressable>
-        {isOpen && (
-          <View style={styles.rowDetail}>
-            <Figures row={row} discipline={discipline} ink={c.ink} soft={c.inkSoft} />
-            <ProfileLink color={c.accent} onPress={() => openProfile(row.playerId)} />
-          </View>
-        )}
-      </View>
-    );
-  };
-
-  const renderLeader = ({ row }: RankedPlayer) => {
-    const isOpen = openPlayerId === row.playerId;
+    const team = playerTeamMap.get(row.playerId);
     return (
       <Pressable
-        onPress={() => toggleOpen(row.playerId)}
-        style={[styles.leader, { backgroundColor: LEADER_FILL }]}
+        onPress={() => openProfile(row.playerId)}
+        android_ripple={{ color: c.accentSoft }}
+        style={[styles.row, { borderBottomColor: c.rule }]}
         accessibilityRole="button"
-        accessibilityState={{ expanded: isOpen }}
       >
-        <View style={styles.leaderTop}>
-          <View style={styles.rowText}>
-            <Text style={styles.leaderLabel}>{stat.leader}</Text>
-            <Text style={styles.leaderName} numberOfLines={2}>
-              {nameOf(row.playerId)}
+        <View style={styles.who}>
+          <Text style={[styles.rank, { color: rank === 1 ? c.accent : c.inkSoft }]}>
+            {rank ?? "-"}
+          </Text>
+          <Text style={[styles.name, { color: c.ink }]} numberOfLines={1}>
+            {nameOf(row.playerId)}
+          </Text>
+          {!!team && (
+            <Text style={[styles.team, { color: c.inkSoft }]} numberOfLines={1}>
+              {team}
             </Text>
-            <Text style={styles.leaderContext} numberOfLines={1}>
-              {teamAndContext(row)}
-            </Text>
-          </View>
-          <Text style={styles.leaderValue}>{displayStat(stat, row)}</Text>
-          <Icon
-            name={isOpen ? "chevron-up" : "chevron-down"}
-            size={18}
-            color={LEADER_SOFT}
-          />
+          )}
         </View>
-        {isOpen && (
-          <View style={styles.leaderDetail}>
-            <Figures row={row} discipline={discipline} ink="#ffffff" soft={LEADER_SOFT} />
-            <ProfileLink color="#ffffff" onPress={() => openProfile(row.playerId)} />
-          </View>
-        )}
+        <View style={styles.columns}>
+          {columns.map((s) => {
+            const active = s.key === sort.key;
+            return (
+              <Text
+                key={s.key}
+                style={[
+                  styles.figure,
+                  { flex: s.width, color: active ? c.accent : c.ink },
+                  active && styles.figureActive,
+                ]}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.1}
+                accessibilityLabel={`${s.name} ${displayStat(s, row)}`}
+              >
+                {displayStat(s, row)}
+              </Text>
+            );
+          })}
+        </View>
       </Pressable>
     );
   };
 
-  const footnotes = [
-    ranking.minBalls > 0 &&
-      ranking.players.some((p) => p.rank === null) &&
-      `Ranked after ${ranking.minBalls} balls`,
-    ranking.absent.length > 0 &&
-      ranking.players.length > 0 &&
-      `${count(ranking.absent.length, "player")} ${
-        {
-          batting: "yet to bat",
-          bowling: "yet to bowl",
-          fielding: "without a dismissal",
-        }[discipline]
-      }`,
-  ].filter(Boolean);
+  const renderHeadings = () => (
+    <View
+      style={[
+        styles.headings,
+        { backgroundColor: c.surface, borderBottomColor: c.rule },
+      ]}
+    >
+      {columns.map((s: StatDef) => {
+        const active = s.key === sort.key;
+        return (
+          <Pressable
+            key={s.key}
+            onPress={() => sortBy(s.key)}
+            style={[styles.heading, { flex: s.width }]}
+            accessibilityRole="button"
+            accessibilityLabel={`Sort by ${s.name}`}
+            accessibilityState={{ selected: active }}
+          >
+            <Text
+              style={[
+                styles.headingText,
+                { color: active ? c.accent : c.inkSoft },
+              ]}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.1}
+            >
+              {s.label}
+            </Text>
+            <Icon
+              name={sort.reversed ? "chevron-up" : "chevron-down"}
+              size={14}
+              color={active ? c.accent : "transparent"}
+            />
+          </Pressable>
+        );
+      })}
+    </View>
+  );
 
   const renderBody = () => {
     if (isLoading) {
@@ -437,36 +363,27 @@ const PlayerCareerSummary = () => {
         </View>
       );
     }
+    if (careerStats.length === 0) {
+      return (
+        <View style={styles.message}>
+          <Text style={[styles.messageText, { color: c.inkSoft }]}>
+            No stats here yet.
+          </Text>
+        </View>
+      );
+    }
     return (
-      <FlatList
-        // A new list starts at the top, whatever the last one was scrolled to.
-        key={`${periodId}-${discipline}-${stat.key}`}
-        data={others}
-        keyExtractor={(item) => item.row.playerId}
-        renderItem={renderPlayer}
-        extraData={openPlayerId}
-        contentContainerStyle={[
-          styles.list,
-          { paddingBottom: insets.bottom + 24 },
-        ]}
-        ListHeaderComponent={leader ? renderLeader(leader) : null}
-        ListEmptyComponent={
-          leader ? null : (
-            <View style={styles.message}>
-              <Text style={[styles.messageText, { color: c.inkSoft }]}>
-                No {discipline} figures here yet.
-              </Text>
-            </View>
-          )
-        }
-        ListFooterComponent={
-          footnotes.length > 0 ? (
-            <Text style={[styles.footnote, { color: c.inkSoft }]}>
-              {footnotes.join(" · ")}
-            </Text>
-          ) : null
-        }
-      />
+      <>
+        {renderHeadings()}
+        <FlatList
+          // A new list starts at the top, whatever the last one was scrolled to.
+          key={`${periodId}-${discipline}-${sort.key}-${sort.reversed}`}
+          data={inOrder(discipline)}
+          keyExtractor={(item) => item.row.playerId}
+          renderItem={renderPlayer}
+          contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+        />
+      </>
     );
   };
 
@@ -506,7 +423,7 @@ const PlayerCareerSummary = () => {
           return (
             <Pressable
               key={key}
-              onPress={() => pickDiscipline(key)}
+              onPress={() => setDiscipline(key)}
               style={[styles.tab, active && { backgroundColor: c.accentFill }]}
               accessibilityRole="tab"
               accessibilityState={{ selected: active }}
@@ -519,40 +436,6 @@ const PlayerCareerSummary = () => {
             </Pressable>
           );
         })}
-      </View>
-
-      <View>
-        <ScrollView
-          key={discipline}
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.chips}
-        >
-          {STATS[discipline].map((s: StatDef) => {
-            const active = s.key === stat.key;
-            return (
-              <Pressable
-                key={s.key}
-                onPress={() => pickStat(s.key)}
-                style={[
-                  styles.chip,
-                  {
-                    borderColor: active ? c.accent : c.rule,
-                    backgroundColor: active ? c.accentSoft : "transparent",
-                  },
-                ]}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-              >
-                <Text
-                  style={[styles.chipText, { color: active ? c.accent : c.inkSoft }]}
-                >
-                  {s.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
       </View>
 
       <View style={styles.body}>{renderBody()}</View>
@@ -597,46 +480,6 @@ const PlayerCareerSummary = () => {
     </View>
   );
 };
-
-const Figures = ({
-  row,
-  discipline,
-  ink,
-  soft,
-}: {
-  row: playerCareerStats;
-  discipline: Discipline;
-  ink: string;
-  soft: string;
-}) => (
-  <View style={styles.figures}>
-    {allFigures(row, discipline).map(([label, value]) => (
-      <View key={label} style={styles.figure}>
-        <Text style={[styles.figureValue, { color: ink }]}>{value ?? 0}</Text>
-        <Text style={[styles.figureLabel, { color: soft }]} numberOfLines={1}>
-          {label}
-        </Text>
-      </View>
-    ))}
-  </View>
-);
-
-const ProfileLink = ({
-  color,
-  onPress,
-}: {
-  color: string;
-  onPress: () => void;
-}) => (
-  <Pressable
-    onPress={onPress}
-    style={styles.profileLink}
-    accessibilityRole="link"
-  >
-    <Text style={[styles.profileLinkText, { color }]}>Player profile</Text>
-    <Icon name="chevron-right" size={18} color={color} />
-  </Pressable>
-);
 
 type SheetOption = {
   key: string;
@@ -710,10 +553,6 @@ const Sheet = ({
   );
 };
 
-// The app's tint, a step deeper so small white text on it stays readable.
-const LEADER_FILL = "#086a8b";
-const LEADER_SOFT = "#cfe8f1";
-
 const styles = StyleSheet.create({
   container: { flex: 1 },
   topBar: {
@@ -754,86 +593,45 @@ const styles = StyleSheet.create({
     borderRadius: 7,
   },
   tabText: { fontSize: 14, fontWeight: "600" },
-  chips: { gap: 8, paddingHorizontal: 16, paddingVertical: 12 },
-  chip: {
-    minHeight: 36,
-    justifyContent: "center",
-    paddingHorizontal: 14,
-    borderRadius: 18,
-    borderWidth: 1,
-  },
-  chipText: { fontSize: 13, fontWeight: "600" },
   body: { flex: 1 },
   wait: { marginTop: 64 },
-  list: { paddingHorizontal: 16 },
 
-  leader: { borderRadius: 14, padding: 18, marginBottom: 6 },
-  leaderTop: { flexDirection: "row", alignItems: "center", gap: 8 },
-  leaderLabel: { fontSize: 13, fontWeight: "600", color: LEADER_SOFT },
-  leaderName: {
-    fontSize: 22,
-    fontWeight: "800",
-    color: "#ffffff",
-    marginTop: 4,
-  },
-  leaderContext: { fontSize: 13, color: LEADER_SOFT, marginTop: 4 },
-  leaderValue: {
-    fontSize: 52,
-    fontWeight: "800",
-    letterSpacing: -1.5,
-    color: "#ffffff",
-    fontVariant: ["tabular-nums"],
-  },
-  leaderDetail: {
-    marginTop: 14,
-    paddingTop: 14,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: "rgba(255,255,255,0.4)",
-  },
-
-  row: { borderBottomWidth: StyleSheet.hairlineWidth },
-  rowMain: {
+  headings: {
     flexDirection: "row",
-    alignItems: "center",
-    minHeight: 64,
-    paddingVertical: 10,
-    gap: 6,
+    paddingHorizontal: 12,
+    marginTop: 8,
+    borderBottomWidth: 1,
   },
+  heading: {
+    minHeight: 44,
+    alignItems: "flex-end",
+    justifyContent: "flex-end",
+    paddingBottom: 2,
+  },
+  headingText: { fontSize: 12, fontWeight: "600" },
+  row: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  who: { flexDirection: "row", alignItems: "baseline", gap: 6 },
   rank: {
-    width: 28,
-    fontSize: 14,
-    fontWeight: "600",
+    minWidth: 18,
+    fontSize: 13,
+    fontWeight: "700",
     fontVariant: ["tabular-nums"],
   },
-  rowText: { flex: 1, minWidth: 0 },
-  name: { fontSize: 16, fontWeight: "600" },
-  context: { fontSize: 13, marginTop: 2 },
-  value: {
-    fontSize: 20,
-    fontWeight: "700",
+  name: { fontSize: 15, fontWeight: "700", flexShrink: 1 },
+  team: { fontSize: 12 },
+  columns: { flexDirection: "row", marginTop: 6 },
+  figure: {
+    fontSize: 13,
+    fontWeight: "500",
     fontVariant: ["tabular-nums"],
     textAlign: "right",
   },
-  rowDetail: { paddingLeft: 34, paddingTop: 8, paddingBottom: 8 },
+  figureActive: { fontWeight: "800" },
 
-  figures: { flexDirection: "row", flexWrap: "wrap", rowGap: 14 },
-  figure: { width: "33.33%", paddingRight: 6 },
-  figureValue: {
-    fontSize: 17,
-    fontWeight: "700",
-    fontVariant: ["tabular-nums"],
-  },
-  figureLabel: { fontSize: 12, marginTop: 1 },
-  profileLink: {
-    flexDirection: "row",
-    alignItems: "center",
-    alignSelf: "flex-start",
-    minHeight: 44,
-    marginTop: 4,
-  },
-  profileLinkText: { fontSize: 14, fontWeight: "600" },
-
-  footnote: { fontSize: 13, textAlign: "center", marginTop: 18 },
   message: { alignItems: "center", paddingVertical: 64, gap: 16 },
   messageText: { fontSize: 15 },
   retry: {

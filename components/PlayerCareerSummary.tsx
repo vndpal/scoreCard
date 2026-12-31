@@ -3,7 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
-  Modal,
+  Easing,
   Platform,
   Pressable,
   ScrollView,
@@ -16,22 +16,26 @@ import { LinearGradient } from "expo-linear-gradient";
 import { useRouter } from "expo-router";
 import { MaterialCommunityIcons as Icon } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { WebView, WebViewMessageEvent } from "react-native-webview";
+import * as Haptics from "expo-haptics";
 import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 import { playerCareerStats } from "@/types/playerCareerStats";
 import { player } from "@/types/player";
 import { useAppContext } from "@/context/AppContext";
-import Loader from "./Loader";
 import { makeAppTheme, Theme } from "@/components/scorecard/ScorecardTables";
+import BottomSheet from "@/components/stats/BottomSheet";
+import ShareStatsSheet from "@/components/stats/ShareStatsSheet";
 import { Player } from "@/firebase/models/Player";
 import { PlayerCareerStats } from "@/firebase/models/PlayerCareerStats";
 import { Tournament } from "@/firebase/models/Tournament";
 import { PlayerTournamentStats } from "@/firebase/models/PlayerTournamentStats";
 import { TeamPlayerMapping } from "@/firebase/models/TeamPlayerMapping";
 import {
+  barLength,
+  bestAt,
   Discipline,
   displayStat,
+  medalsFor,
   RankedPlayer,
   rankPlayers,
   StatDef,
@@ -79,9 +83,6 @@ const PlayerCareerSummary = () => {
     fielding: { key: "fielding", reversed: false },
   });
   const [sheet, setSheet] = useState<"period" | "share" | null>(null);
-
-  const [webViewContent, setWebViewContent] = useState<string | null>(null);
-  const [isLoader, setIsLoader] = useState(false);
 
   // Names, teams and the tournament list: once per club.
   useEffect(() => {
@@ -195,10 +196,43 @@ const PlayerCareerSummary = () => {
     ];
   };
 
+  // The table's sparkle: worked out on every player, whatever the sorting.
+  const best = useMemo(
+    () =>
+      new Map(
+        STATS[discipline].map((s) => [s.key, bestAt(careerStats, discipline, s)]),
+      ),
+    [careerStats, discipline],
+  );
+  const caps = useMemo(() => {
+    const topOf = (d: Discipline) => {
+      const [first] = rankPlayers(careerStats, d, STATS[d][0]);
+      return first && STATS[d][0].value(first.row) > 0
+        ? first.row.playerId
+        : undefined;
+    };
+    return { orange: topOf("batting"), purple: topOf("bowling") };
+  }, [careerStats]);
+
+  // The sorted column's bars grow in after every sort.
+  const grow = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    grow.setValue(0);
+    const growing = Animated.timing(grow, {
+      toValue: 1,
+      duration: 450,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    });
+    growing.start();
+    return () => growing.stop();
+  }, [grow, careerStats, discipline, sort.key, isLoading]);
+
   const nameOf = (id: string) => playersMap.get(id) || id;
 
   const listRef = useRef<ScrollView>(null);
   const sortBy = (key: string) => {
+    Haptics.selectionAsync().catch(() => {});
     listRef.current?.scrollTo({ y: 0, animated: false });
     setSorts((all) => ({
       ...all,
@@ -225,24 +259,29 @@ const PlayerCareerSummary = () => {
     });
 
   const cannotShare = isLoading || careerStats.length === 0;
-  const sharePicture = (type: PictureType) => {
-    setSheet(null);
-    setIsLoader(true);
-    setWebViewContent(
-      playerStatsPictureHtml({
-        type,
-        batting: inOrder("batting").map((p) => p.row),
-        bowling: inOrder("bowling").map((p) => p.row),
-        playersMap,
-        playerTeamMap,
-        tournamentName: period?.name ?? ALL_TOURNAMENTS.name,
-        isDark,
-      }),
-    );
+  const pictureHtml = (type: PictureType) => {
+    const sortedBy = (d: Discipline) =>
+      STATS[d].find((s) => s.key === sorts[d].key);
+    return playerStatsPictureHtml({
+      type,
+      players: {
+        batting: inOrder("batting"),
+        bowling: inOrder("bowling"),
+        fielding: inOrder("fielding"),
+      },
+      sortedBy: {
+        batting: sortedBy("batting"),
+        bowling: sortedBy("bowling"),
+        fielding: sortedBy("fielding"),
+      },
+      playersMap,
+      playerTeamMap,
+      tournamentName: period?.name ?? ALL_TOURNAMENTS.name,
+      isDark,
+    });
   };
 
-  const handleMessage = async (event: WebViewMessageEvent) => {
-    const base64Data = event.nativeEvent.data.split(",")[1];
+  const sharePicture = async (base64Data: string) => {
     const fileName = `player_career_summary_${Date.now()}.png`;
     let directory =
       (FileSystem as any).cacheDirectory ||
@@ -265,7 +304,6 @@ const PlayerCareerSummary = () => {
         "Error",
         "Unable to save file. File system is not accessible.",
       );
-      setIsLoader(false);
       return;
     }
     const filePath = `${directory}${fileName}`;
@@ -283,8 +321,7 @@ const PlayerCareerSummary = () => {
     } catch (error) {
       console.error("Error saving or sharing image:", error);
     }
-    setIsLoader(false);
-    setWebViewContent(null);
+    setSheet(null);
   };
 
   const renderHeading = (
@@ -326,6 +363,14 @@ const PlayerCareerSummary = () => {
     const players = inOrder(discipline);
     const hiddenWidth =
       columns.reduce((sum, s) => sum + s.width, 0) - (windowWidth - PLAYER_WIDTH);
+    const sortStat = columns.find((s) => s.key === sort.key);
+    const medals = medalsFor(players, sortStat);
+    const values = sortStat
+      ? players.map((p) => sortStat.value(p.row)).filter((v) => v > 0)
+      : [];
+    const bestValue = sortStat?.lowerIsBetter
+      ? Math.min(...values)
+      : Math.max(...values);
     return (
       <View style={styles.body}>
         <View
@@ -365,12 +410,7 @@ const PlayerCareerSummary = () => {
                   style={[styles.playerCell, { borderBottomColor: c.rule }]}
                   accessibilityRole="button"
                 >
-                  <Text
-                    style={[styles.rank, { color: c.inkSoft }]}
-                    maxFontSizeMultiplier={1.2}
-                  >
-                    {rank ?? "-"}
-                  </Text>
+                  <Rank rank={rank} medal={medals.get(row.playerId)} c={c} />
                   <View style={styles.who}>
                     <Text
                       style={[styles.name, { color: c.ink }]}
@@ -379,13 +419,21 @@ const PlayerCareerSummary = () => {
                     >
                       {nameOf(row.playerId)}
                     </Text>
-                    <Text
-                      style={[styles.team, { color: c.inkSoft }]}
-                      numberOfLines={1}
-                      maxFontSizeMultiplier={1.2}
-                    >
-                      {playerTeamMap.get(row.playerId) ?? "-"}
-                    </Text>
+                    <View style={styles.teamLine}>
+                      <Text
+                        style={[styles.team, { color: c.inkSoft }]}
+                        numberOfLines={1}
+                        maxFontSizeMultiplier={1.2}
+                      >
+                        {playerTeamMap.get(row.playerId) ?? "-"}
+                      </Text>
+                      {caps.orange === row.playerId && (
+                        <Cap color="#f58220" label="Orange cap, most runs" />
+                      )}
+                      {caps.purple === row.playerId && (
+                        <Cap color="#8b45c9" label="Purple cap, most wickets" />
+                      )}
+                    </View>
                   </View>
                 </Pressable>
               ))}
@@ -407,6 +455,7 @@ const PlayerCareerSummary = () => {
                   >
                     {columns.map((s) => {
                       const active = s.key === sort.key;
+                      const isBest = !!best.get(s.key)?.has(row.playerId);
                       return (
                         <View
                           key={s.key}
@@ -416,11 +465,24 @@ const PlayerCareerSummary = () => {
                             active && { backgroundColor: c.accentSoft },
                           ]}
                         >
+                          {active && (
+                            <Animated.View
+                              style={[
+                                styles.bar,
+                                {
+                                  width: s.width * barLength(s, row, bestValue),
+                                  backgroundColor: c.accentSoft,
+                                  transform: [{ scaleX: grow }],
+                                },
+                              ]}
+                            />
+                          )}
                           <Text
                             style={[
                               styles.figure,
                               { color: c.ink },
                               active && styles.figureActive,
+                              isBest && styles.figureBest,
                             ]}
                             numberOfLines={1}
                             maxFontSizeMultiplier={1.2}
@@ -549,118 +611,82 @@ const PlayerCareerSummary = () => {
 
       <View style={styles.body}>{renderBody()}</View>
 
-      <Sheet
+      <BottomSheet
         visible={sheet === "period"}
         title="Tournament"
         onClose={() => setSheet(null)}
         c={c}
-        options={periods.map((p) => ({
-          key: p.id,
-          label: p.name,
-          selected: p.id === periodId,
-          onPress: () => {
-            setPeriod(p);
-            setSheet(null);
-          },
-        }))}
-      />
-      <Sheet
+      >
+        <ScrollView>
+          {periods.map((p) => {
+            const selected = p.id === periodId;
+            return (
+              <Pressable
+                key={p.id}
+                onPress={() => {
+                  setPeriod(p);
+                  setSheet(null);
+                }}
+                android_ripple={{ color: c.accentSoft }}
+                style={styles.period}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+              >
+                <Text
+                  style={[styles.periodText, { color: selected ? c.accent : c.ink }]}
+                  numberOfLines={1}
+                >
+                  {p.name}
+                </Text>
+                {selected && <Icon name="check" size={20} color={c.accent} />}
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      </BottomSheet>
+      <ShareStatsSheet
         visible={sheet === "share"}
-        title="Share as a picture"
+        initial={discipline}
+        htmlFor={pictureHtml}
+        onPicture={sharePicture}
         onClose={() => setSheet(null)}
         c={c}
-        options={[
-          { key: "batting", label: "Batting", onPress: () => sharePicture("batting") },
-          { key: "bowling", label: "Bowling", onPress: () => sharePicture("bowling") },
-          { key: "all", label: "Both", onPress: () => sharePicture("all") },
-        ]}
       />
-
-      {webViewContent && (
-        <WebView
-          source={{ html: webViewContent }}
-          style={{ height: 1, width: 1 }}
-          onMessage={handleMessage}
-          javaScriptEnabled={true}
-          originWhitelist={["*"]}
-        />
-      )}
-      {isLoader && <Loader />}
     </View>
   );
 };
 
-type SheetOption = {
-  key: string;
-  label: string;
-  selected?: boolean;
-  onPress: () => void;
-};
+const MEDALS = { 1: "#f6c445", 2: "#c9d0d6", 3: "#dd9a62" };
+const ON_MEDAL = "#3b2a00";
 
-const Sheet = ({
-  visible,
-  title,
-  options,
-  onClose,
+const Rank = ({
+  rank,
+  medal,
   c,
 }: {
-  visible: boolean;
-  title: string;
-  options: SheetOption[];
-  onClose: () => void;
+  rank: number | null;
+  medal?: 1 | 2 | 3;
   c: Theme;
-}) => {
-  const insets = useSafeAreaInsets();
-  return (
-    <Modal
-      visible={visible}
-      transparent
-      statusBarTranslucent
-      navigationBarTranslucent
-      animationType="fade"
-      onRequestClose={onClose}
-    >
-      <View style={styles.sheetRoot}>
-        <Pressable
-          style={[StyleSheet.absoluteFill, styles.sheetBackdrop]}
-          onPress={onClose}
-          accessibilityLabel="Close"
-        />
-        <View
-          style={[
-            styles.sheet,
-            { backgroundColor: c.surface, paddingBottom: insets.bottom + 12 },
-          ]}
-        >
-          <Text style={[styles.sheetTitle, { color: c.inkSoft }]}>{title}</Text>
-          <ScrollView>
-            {options.map((o) => (
-              <Pressable
-                key={o.key}
-                onPress={o.onPress}
-                android_ripple={{ color: c.accentSoft }}
-                style={styles.sheetOption}
-                accessibilityRole="button"
-                accessibilityState={{ selected: !!o.selected }}
-              >
-                <Text
-                  style={[
-                    styles.sheetOptionText,
-                    { color: o.selected ? c.accent : c.ink },
-                  ]}
-                  numberOfLines={1}
-                >
-                  {o.label}
-                </Text>
-                {o.selected && <Icon name="check" size={20} color={c.accent} />}
-              </Pressable>
-            ))}
-          </ScrollView>
-        </View>
-      </View>
-    </Modal>
-  );
-};
+}) => (
+  <View style={styles.rank}>
+    <View style={medal && [styles.medal, { backgroundColor: MEDALS[medal] }]}>
+      <Text
+        style={[styles.rankText, { color: medal ? ON_MEDAL : c.inkSoft }]}
+        maxFontSizeMultiplier={1.1}
+      >
+        {rank ?? "-"}
+      </Text>
+    </View>
+  </View>
+);
+
+/** The top scorer's and top wicket taker's cap, drawn small. */
+const Cap = ({ color, label }: { color: string; label: string }) => (
+  <View style={styles.cap} accessible accessibilityLabel={label}>
+    <View style={[styles.capTop, { backgroundColor: color }]} />
+    <View style={[styles.capPeak, { backgroundColor: color }]} />
+  </View>
+);
 
 // Both halves of the table are drawn separately, so their rows line up only
 // because every row has the same height.
@@ -747,15 +773,38 @@ const styles = StyleSheet.create({
     paddingRight: 6,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  rank: {
-    width: 26,
+  rank: { width: 32 },
+  rankText: {
     fontSize: 13,
-    fontWeight: "600",
+    fontWeight: "700",
     fontVariant: ["tabular-nums"],
+  },
+  medal: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    marginLeft: -4,
+    alignItems: "center",
+    justifyContent: "center",
   },
   who: { flex: 1 },
   name: { fontSize: 15, lineHeight: 18, fontWeight: "700" },
-  team: { fontSize: 12, marginTop: 1 },
+  teamLine: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 1 },
+  team: { fontSize: 12, flexShrink: 1 },
+  cap: { width: 20, height: 11 },
+  capTop: {
+    width: 14,
+    height: 9,
+    borderTopLeftRadius: 8,
+    borderTopRightRadius: 7,
+  },
+  capPeak: {
+    width: 20,
+    height: 3,
+    marginTop: -1,
+    borderTopRightRadius: 3,
+    borderBottomRightRadius: 2,
+  },
   figures: {
     height: ROW_HEIGHT,
     flexDirection: "row",
@@ -764,6 +813,22 @@ const styles = StyleSheet.create({
   figureCell: { alignItems: "center", justifyContent: "center" },
   figure: { fontSize: 16, fontVariant: ["tabular-nums"] },
   figureActive: { fontWeight: "800" },
+  figureBest: {
+    fontWeight: "800",
+    color: ON_MEDAL,
+    backgroundColor: MEDALS[1],
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 11,
+    overflow: "hidden",
+  },
+  bar: {
+    position: "absolute",
+    left: 0,
+    top: 0,
+    bottom: 0,
+    transformOrigin: "left",
+  },
 
   message: { alignItems: "center", paddingVertical: 64, gap: 16 },
   messageText: { fontSize: 15 },
@@ -775,21 +840,7 @@ const styles = StyleSheet.create({
   },
   retryText: { color: "#ffffff", fontSize: 15, fontWeight: "600" },
 
-  sheetRoot: { flex: 1, justifyContent: "flex-end" },
-  sheetBackdrop: { backgroundColor: "rgba(0,0,0,0.5)" },
-  sheet: {
-    maxHeight: "70%",
-    borderTopLeftRadius: 18,
-    borderTopRightRadius: 18,
-    paddingTop: 18,
-  },
-  sheetTitle: {
-    fontSize: 13,
-    fontWeight: "600",
-    paddingHorizontal: 20,
-    paddingBottom: 6,
-  },
-  sheetOption: {
+  period: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -797,7 +848,7 @@ const styles = StyleSheet.create({
     minHeight: 52,
     paddingHorizontal: 20,
   },
-  sheetOptionText: { fontSize: 16, fontWeight: "600", flexShrink: 1 },
+  periodText: { fontSize: 16, fontWeight: "600", flexShrink: 1 },
 });
 
 export default PlayerCareerSummary;

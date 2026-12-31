@@ -211,9 +211,8 @@ export const playerStatsPictureHtml = ({
           }
 
           td.best {
-            background-color: #f6c445;
-            color: #3b2a00;
-            font-weight: 700;
+            color: ${isDark ? "#7fd69a" : "#1f7a3d"};
+            font-weight: 800;
           }
         </style>
       </head>

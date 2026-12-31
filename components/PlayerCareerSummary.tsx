@@ -1,13 +1,20 @@
-import React, { useEffect, useState, useRef, useMemo } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  View,
+  ActivityIndicator,
+  Alert,
+  Animated,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
   StyleSheet,
   Text,
-  ScrollView,
-  TouchableOpacity,
-  Alert,
-  Platform,
+  useWindowDimensions,
+  View,
 } from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
+import { useRouter } from "expo-router";
+import { MaterialCommunityIcons as Icon } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView, WebViewMessageEvent } from "react-native-webview";
 import * as FileSystem from "expo-file-system/legacy";
@@ -15,483 +22,223 @@ import * as Sharing from "expo-sharing";
 import { playerCareerStats } from "@/types/playerCareerStats";
 import { player } from "@/types/player";
 import { useAppContext } from "@/context/AppContext";
-import { LinearGradient } from "expo-linear-gradient";
 import Loader from "./Loader";
+import { makeAppTheme, Theme } from "@/components/scorecard/ScorecardTables";
 import { Player } from "@/firebase/models/Player";
 import { PlayerCareerStats } from "@/firebase/models/PlayerCareerStats";
-import TournamentDropdown from "./TournamentDropdown";
 import { Tournament } from "@/firebase/models/Tournament";
 import { PlayerTournamentStats } from "@/firebase/models/PlayerTournamentStats";
 import { TeamPlayerMapping } from "@/firebase/models/TeamPlayerMapping";
-import { Icon } from "react-native-elements";
+import {
+  Discipline,
+  displayStat,
+  RankedPlayer,
+  rankPlayers,
+  StatDef,
+  STATS,
+} from "@/utils/playerRanking";
+import { PictureType, playerStatsPictureHtml } from "@/utils/playerStatsPicture";
 
-type SortDir = "asc" | "desc";
-type SortKey = keyof playerCareerStats | "player" | "team" | "fielding";
-type SortConfig = { key: SortKey; dir: SortDir };
-
-// Combined fielding tally (catches + run-outs + stumpings) shown as one column.
-const fieldingTotal = (row: playerCareerStats) =>
-  (row.catches || 0) + (row.runOuts || 0) + (row.stumpings || 0);
-
-type ColumnDef = {
-  key: SortKey;
-  label: string;
-  highlight?: boolean;
-  defaultDir: SortDir;
-  format?: (value: any, row: playerCareerStats) => string | number;
-  numeric?: boolean;
-};
-
-const BATTING_COLUMNS: ColumnDef[] = [
-  { key: "runs", label: "Runs", highlight: true, defaultDir: "desc", numeric: true },
-  { key: "ballsFaced", label: "Balls", defaultDir: "desc", numeric: true },
-  { key: "sixes", label: "6s", defaultDir: "desc", numeric: true },
-  { key: "fours", label: "4s", defaultDir: "desc", numeric: true },
-  {
-    key: "strikeRate",
-    label: "SR",
-    defaultDir: "desc",
-    numeric: true,
-    format: (v) => (v ? Number(v).toFixed(1) : "-"),
-  },
-  {
-    key: "average",
-    label: "Avg",
-    defaultDir: "desc",
-    numeric: true,
-    format: (v) => (v ? Number(v).toFixed(1) : "-"),
-  },
-  { key: "notOuts", label: "NO", defaultDir: "desc", numeric: true },
-  {
-    key: "fielding",
-    label: "Catches",
-    defaultDir: "desc",
-    numeric: true,
-    format: (_v, row) => fieldingTotal(row),
-  },
-  {
-    key: "matchesWon",
-    label: "Wins",
-    defaultDir: "desc",
-    numeric: true,
-    format: (v) => (isNaN(v) ? "-" : v),
-  },
-  { key: "innings", label: "Inn", defaultDir: "desc", numeric: true },
-  { key: "matches", label: "M", defaultDir: "desc", numeric: true },
+const DISCIPLINES: { key: Discipline; label: string }[] = [
+  { key: "batting", label: "Batting" },
+  { key: "bowling", label: "Bowling" },
+  { key: "fielding", label: "Fielding" },
 ];
 
-const BOWLING_COLUMNS: ColumnDef[] = [
-  { key: "wickets", label: "Wkts", highlight: true, defaultDir: "desc", numeric: true },
-  {
-    key: "overs",
-    label: "Ov",
-    defaultDir: "desc",
-    numeric: true,
-    format: (_, row) =>
-      `${row.overs}${row.ballsBowled > 0 ? "." + row.ballsBowled : ""}`,
-  },
-  { key: "runsConceded", label: "Runs", defaultDir: "asc", numeric: true },
-  {
-    key: "bowlingEconomy",
-    label: "Eco",
-    defaultDir: "asc",
-    numeric: true,
-    format: (v) => (v ? Number(v).toFixed(2) : "-"),
-  },
-  { key: "extras", label: "Ext", defaultDir: "asc", numeric: true },
-  { key: "sixesConceded", label: "6s", defaultDir: "asc", numeric: true },
-  { key: "foursConceded", label: "4s", defaultDir: "asc", numeric: true },
-  {
-    key: "fielding",
-    label: "Catches",
-    defaultDir: "desc",
-    numeric: true,
-    format: (_v, row) => fieldingTotal(row),
-  },
-  {
-    key: "matchesWon",
-    label: "Wins",
-    defaultDir: "desc",
-    numeric: true,
-    format: (v) => (isNaN(v) ? "-" : v),
-  },
-  { key: "matches", label: "M", defaultDir: "desc", numeric: true },
-];
+const ALL_TOURNAMENTS = { id: "all", name: "All tournaments" };
+type Period = { id: string; name: string };
+
+/** `reversed` = worst first, after a second tap on the same heading. */
+const BY_NAME = "player";
+type Sort = { key: string; reversed: boolean };
 
 const PlayerCareerSummary = () => {
-  const [careerStats, setCareerStats] = useState<playerCareerStats[]>([]);
-  const [selectedTournament, setSelectedTournament] = useState<Tournament>();
+  const { club, currentTournament, currentTheme } = useAppContext();
+  const isDark = currentTheme === "dark";
+  const c = useMemo(() => makeAppTheme(isDark), [isDark]);
+  const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
+  const router = useRouter();
+
+  const [periods, setPeriods] = useState<Period[]>([]);
+  const [period, setPeriod] = useState<Period | null>(null);
   const [playersMap, setPlayersMap] = useState<Map<string, string>>(new Map());
   const [playerTeamMap, setPlayerTeamMap] = useState<Map<string, string>>(
     new Map(),
   );
+  const [careerStats, setCareerStats] = useState<playerCareerStats[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [hasFailed, setHasFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  const [discipline, setDiscipline] = useState<Discipline>("batting");
+  // Each tab remembers how it was sorted.
+  const [sorts, setSorts] = useState<Record<Discipline, Sort>>({
+    batting: { key: "runs", reversed: false },
+    bowling: { key: "wickets", reversed: false },
+    fielding: { key: "fielding", reversed: false },
+  });
+  const [sheet, setSheet] = useState<"period" | "share" | null>(null);
+
   const [webViewContent, setWebViewContent] = useState<string | null>(null);
-  const [isLoader, setIsLoader] = useState<boolean>(false);
-  const [battingSort, setBattingSort] = useState<SortConfig>({
-    key: "runs",
-    dir: "desc",
-  });
-  const [bowlingSort, setBowlingSort] = useState<SortConfig>({
-    key: "wickets",
-    dir: "desc",
-  });
-  const insets = useSafeAreaInsets();
+  const [isLoader, setIsLoader] = useState(false);
 
-  const { currentTheme } = useAppContext();
-  const isDark = currentTheme === "dark";
-  const themeStyles = isDark ? darkStyles : lightStyles;
-  const { club, currentTournament } = useAppContext();
-
+  // Names, teams and the tournament list: once per club.
   useEffect(() => {
+    let stale = false;
     (async () => {
-      setIsLoader(true);
       try {
-        const currentlySelectedTournament = selectedTournament
-          ? selectedTournament.id
-          : currentTournament;
-
-        const statsPromise: Promise<playerCareerStats[]> =
-          currentlySelectedTournament === "all"
-            ? PlayerCareerStats.getAllFromClub(club.id)
-            : PlayerTournamentStats.getAllFromTournamentAndClub(
-                currentlySelectedTournament,
-                club.id,
-              );
-
-        const [stats, players, teamMappings] = await Promise.all([
-          statsPromise,
+        const [tournaments, players, teamMappings] = await Promise.all([
+          Tournament.getAllByClubId(club.id),
           Player.getAllFromClub(club.id),
           TeamPlayerMapping.getAllFromClub(club.id),
         ]);
+        if (stale) return;
 
-        const teamMap = new Map<string, string>();
-        teamMappings.forEach((mapping) => {
-          mapping.players.forEach((p: player) => {
-            teamMap.set(p.id.toString(), mapping.team);
-          });
-        });
-        setPlayerTeamMap(teamMap);
+        setPlayersMap(
+          new Map((players ?? []).map((p: player) => [p.id.toString(), p.name])),
+        );
+        const teams = new Map<string, string>();
+        teamMappings.forEach((mapping) =>
+          mapping.players.forEach((p: player) =>
+            teams.set(p.id.toString(), mapping.team),
+          ),
+        );
+        setPlayerTeamMap(teams);
 
-        if (stats && players) {
-          const pMap = new Map<string, string>();
-          players.forEach((p: player) => {
-            pMap.set(p.id.toString(), p.name);
-          });
-          setPlayersMap(pMap);
-          setCareerStats(stats);
+        tournaments.sort(
+          (a, b) => b.date.toDate().getTime() - a.date.toDate().getTime(),
+        );
+        setPeriods([ALL_TOURNAMENTS, ...tournaments]);
+        setPeriod(
+          tournaments.find((t) => t.id === currentTournament) ??
+            tournaments[0] ??
+            ALL_TOURNAMENTS,
+        );
+      } catch (error) {
+        console.error("Error loading players for stats:", error);
+        if (!stale) {
+          setHasFailed(true);
+          setIsLoading(false);
         }
-      } finally {
-        setIsLoader(false);
       }
     })();
-  }, [selectedTournament]);
-
-  const oversValue = (row: playerCareerStats) =>
-    (row.overs || 0) + (row.ballsBowled || 0) / 6;
-
-  const compareValues = (
-    a: playerCareerStats,
-    b: playerCareerStats,
-    key: SortKey,
-  ): number => {
-    if (key === "player") {
-      const av = (playersMap.get(a.playerId) || a.playerId).toLowerCase();
-      const bv = (playersMap.get(b.playerId) || b.playerId).toLowerCase();
-      return av.localeCompare(bv);
-    }
-    if (key === "team") {
-      const av = (playerTeamMap.get(a.playerId) || "").toLowerCase();
-      const bv = (playerTeamMap.get(b.playerId) || "").toLowerCase();
-      return av.localeCompare(bv);
-    }
-    if (key === "overs") {
-      return oversValue(a) - oversValue(b);
-    }
-    if (key === "fielding") {
-      return fieldingTotal(a) - fieldingTotal(b);
-    }
-    const av = (a as any)[key];
-    const bv = (b as any)[key];
-    const aNum = typeof av === "number" && !isNaN(av) ? av : -Infinity;
-    const bNum = typeof bv === "number" && !isNaN(bv) ? bv : -Infinity;
-    return aNum - bNum;
-  };
-
-  const sortStats = (
-    stats: playerCareerStats[],
-    type: "batting" | "bowling",
-    sort: SortConfig,
-  ): playerCareerStats[] => {
-    const isDefaultBatting =
-      type === "batting" && sort.key === "runs" && sort.dir === "desc";
-    const isDefaultBowling =
-      type === "bowling" && sort.key === "wickets" && sort.dir === "desc";
-
-    return [...stats].sort((a, b) => {
-      if (isDefaultBatting) {
-        if (b.runs !== a.runs) return b.runs - a.runs;
-        return (b.strikeRate || 0) - (a.strikeRate || 0);
-      }
-      if (isDefaultBowling) {
-        if (b.wickets !== a.wickets) return b.wickets - a.wickets;
-        return (a.bowlingEconomy || Infinity) - (b.bowlingEconomy || Infinity);
-      }
-      const cmp = compareValues(a, b, sort.key);
-      return sort.dir === "asc" ? cmp : -cmp;
-    });
-  };
-
-  const sortedBatting = useMemo(
-    () => sortStats(careerStats, "batting", battingSort),
-    [careerStats, battingSort, playersMap, playerTeamMap],
-  );
-  const sortedBowling = useMemo(
-    () => sortStats(careerStats, "bowling", bowlingSort),
-    [careerStats, bowlingSort, playersMap, playerTeamMap],
-  );
-
-  const handleSort = (
-    type: "batting" | "bowling",
-    column: { key: SortKey; defaultDir: SortDir },
-  ) => {
-    const setSort = type === "batting" ? setBattingSort : setBowlingSort;
-    const current = type === "batting" ? battingSort : bowlingSort;
-    if (current.key === column.key) {
-      setSort({ key: column.key, dir: current.dir === "asc" ? "desc" : "asc" });
-    } else {
-      setSort({ key: column.key, dir: column.defaultDir });
-    }
-  };
-
-  const webViewRef = useRef<WebView>(null);
-
-  const exportAsImage = (type: "all" | "batting" | "bowling") => {
-    setIsLoader(true);
-
-    const generateTableHTML = (
-      stats: playerCareerStats[],
-      tableType: "batting" | "bowling",
-    ) => {
-      if (tableType === "batting") {
-        return `
-          <h2>Batting Records</h2>
-          <table>
-            <tr>
-              <th>Player</th>
-              <th>Team</th>
-              <th>Runs</th>
-              <th>Balls</th>
-              <th>Sixes</th>
-              <th>Fours</th>
-              <th>SR</th>
-              <th>Avg</th>
-              <th>NO</th>
-              <th>Catches</th>
-              <th>Innings</th>
-              <th>Wins</th>
-              <th>Matches</th>
-            </tr>
-            ${stats
-              .slice(0, 50)
-              .map(
-                (player) => `
-              <tr>
-                <td>${playersMap.get(player.playerId) || player.playerId}</td>
-                <td>${playerTeamMap.get(player.playerId) || "-"}</td>
-                <td>${player.runs}</td>
-                <td>${player.ballsFaced}</td>
-                <td>${player.sixes}</td>
-                <td>${player.fours}</td>
-                <td>${player.strikeRate ? player.strikeRate.toFixed(2) : "-"}</td>
-                <td>${player.average ? player.average.toFixed(2) : "-"}</td>
-                <td>${player.notOuts}</td>
-                <td>${fieldingTotal(player)}</td>
-                <td>${player.innings}</td>
-                <td>${isNaN(player.matchesWon) ? "-" : player.matchesWon}</td>
-                <td>${player.matches}</td>
-              </tr>
-            `,
-              )
-              .join("")}
-          </table>
-        `;
-      } else {
-        return `
-          <h2>Bowling Records</h2>
-          <table>
-            <tr>
-              <th>Player</th>
-              <th>Team</th>
-              <th>Overs</th>
-              <th>Runs</th>
-              <th>Wickets</th>
-              <th>Eco</th>
-              <th>Extras</th>
-              <th>6s</th>
-              <th>4s</th>
-              <th>Catches</th>
-              <th>Wins</th>
-              <th>Matches</th>
-            </tr>
-            ${stats
-              .slice(0, 50)
-              .map(
-                (player) => `
-              <tr>
-                <td>${playersMap.get(player.playerId) || player.playerId}</td>
-                <td>${playerTeamMap.get(player.playerId) || "-"}</td>
-                <td>${player.overs}${player.ballsBowled > 0 ? "." + player.ballsBowled : ""}</td>
-                <td>${player.runsConceded}</td>
-                <td>${player.wickets}</td>
-                <td>${player.bowlingEconomy ? player.bowlingEconomy.toFixed(2) : "-"}</td>
-                <td>${player.extras}</td>
-                <td>${player.sixesConceded}</td>
-                <td>${player.foursConceded}</td>
-                <td>${fieldingTotal(player)}</td>
-                <td>${isNaN(player.matchesWon) ? "-" : player.matchesWon}</td>
-                <td>${player.matches}</td>
-              </tr>
-            `,
-              )
-              .join("")}
-          </table>
-        `;
-      }
+    return () => {
+      stale = true;
     };
+  }, [club.id, currentTournament, attempt]);
 
-    let tableContent = "";
-    let title = "";
+  // The headings stay put while the players scroll up, so they live outside
+  // that scroll view and follow the table sideways from here.
+  const scrollX = useRef(new Animated.Value(0)).current;
+  const followSideways = useRef(
+    Animated.event([{ nativeEvent: { contentOffset: { x: scrollX } } }], {
+      useNativeDriver: true,
+    }),
+  ).current;
 
-    if (type === "batting") {
-      tableContent = generateTableHTML(sortedBatting, "batting");
-      title = "Batting Stats";
-    } else if (type === "bowling") {
-      tableContent = generateTableHTML(sortedBowling, "bowling");
-      title = "Bowling Stats";
-    } else {
-      tableContent = `
-        ${generateTableHTML(sortedBatting, "batting")}
-        ${generateTableHTML(sortedBowling, "bowling")}
-      `;
-      title = "Player Stats";
+  // The figures: again for every tournament picked.
+  const periodId = period?.id;
+  useEffect(() => {
+    if (!periodId) return;
+    // A slow answer for the previous pick must not replace the newer one.
+    let stale = false;
+    (async () => {
+      setHasFailed(false);
+      setIsLoading(true);
+      // The table is taken down while loading and comes back unscrolled.
+      scrollX.setValue(0);
+      try {
+        const stats: playerCareerStats[] =
+          periodId === ALL_TOURNAMENTS.id
+            ? await PlayerCareerStats.getAllFromClub(club.id)
+            : await PlayerTournamentStats.getAllFromTournamentAndClub(
+                periodId,
+                club.id,
+              );
+        if (!stale) setCareerStats(stats ?? []);
+      } catch (error) {
+        console.error("Error loading player stats:", error);
+        if (!stale) {
+          setCareerStats([]);
+          setHasFailed(true);
+        }
+      } finally {
+        if (!stale) setIsLoading(false);
+      }
+    })();
+    return () => {
+      stale = true;
+    };
+  }, [periodId, club.id, attempt, scrollX]);
+
+  const sort = sorts[discipline];
+  const columns = STATS[discipline];
+  const inOrder = (d: Discipline): RankedPlayer[] => {
+    const { key, reversed } = sorts[d];
+    if (key === BY_NAME) {
+      const byName = [...careerStats]
+        .sort((a, b) => nameOf(a.playerId).localeCompare(nameOf(b.playerId)))
+        .map((row, i) => ({ row, rank: i + 1 }));
+      return reversed ? byName.reverse() : byName;
     }
+    const ranked = rankPlayers(
+      careerStats,
+      d,
+      STATS[d].find((s) => s.key === key) ?? STATS[d][0],
+    );
+    if (!reversed) return ranked;
+    // Players with nothing to show stay at the end either way.
+    return [
+      ...ranked.filter((p) => p.rank !== null).reverse(),
+      ...ranked.filter((p) => p.rank === null),
+    ];
+  };
 
-    const htmlContent = `
-      <html>
-        <head>
-          <meta charset="UTF-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1.0">
-          <style>
-            body {
-              font-family: Arial, sans-serif;
-              background-color: ${isDark ? "#1a1a1a" : "#e8ebe8"};
-              color: ${isDark ? "#d0d6d0" : "#2d3d2d"};
-            }
+  const nameOf = (id: string) => playersMap.get(id) || id;
 
-            .container {
-              width: 1200px;
-              padding: 20px;
-              background-color: ${isDark ? "#242824" : "#ffffff"};
-              border: 1px solid ${isDark ? "#2d3d2d" : "#c8d6c8"};
-              box-shadow: 0 6px 12px ${isDark ? "rgba(0, 0, 0, 0.7)" : "rgba(45, 61, 45, 0.1)"};
-            }
+  const listRef = useRef<ScrollView>(null);
+  const sortBy = (key: string) => {
+    listRef.current?.scrollTo({ y: 0, animated: false });
+    setSorts((all) => ({
+      ...all,
+      [discipline]: {
+        key,
+        reversed: all[discipline].key === key && !all[discipline].reversed,
+      },
+    }));
+  };
+  const pickDiscipline = (next: Discipline) => {
+    scrollX.setValue(0);
+    setDiscipline(next);
+  };
 
-            h1 {
-              text-align: center;
-              color: ${isDark ? "#8ba88b" : "#3c4f3c"};
-              margin: 24px 0;
-              padding-bottom: 12px;
-              border-bottom: 3px solid ${isDark ? "#5c715c" : "#3c4f3c"};
-            }
+  const retry = () => {
+    setHasFailed(false);
+    setIsLoading(true);
+    setAttempt((n) => n + 1);
+  };
+  const openProfile = (id: string) =>
+    router.push({
+      pathname: "/player/[id]",
+      params: { id, playerName: nameOf(id) },
+    });
 
-            h1 .main-title {
-              display: block;
-              font-size: 36px;
-              font-weight: 800;
-              text-transform: uppercase;
-              letter-spacing: 2px;
-              margin-bottom: 8px;
-            }
-
-            h1 .tournament-name {
-              display: block;
-              font-size: 24px;
-              font-weight: 600;
-              letter-spacing: 1px;
-              color: ${isDark ? "#7a917a" : "#4a5d4a"};
-            }
-
-            h2 {
-              color: ${isDark ? "#8ba88b" : "#3c4f3c"};
-              font-size: 24px;
-              font-weight: 600;
-              margin: 20px 0;
-              padding-left: 12px;
-              border-left: 4px solid ${isDark ? "#5c715c" : "#3c4f3c"};
-            }
-
-            table {
-              width: 100%;
-              border-collapse: collapse;
-              margin-bottom: 20px;
-              border: 1px solid ${isDark ? "#2d3d2d" : "#c8d6c8"};
-            }
-
-            th, td {
-              border: 1px solid ${isDark ? "#3d4d3d" : "#c8d6c8"};
-              padding: 12px;
-              text-align: left;
-            }
-
-            th {
-              background-color: ${isDark ? "#3c4f3c" : "#4a5d4a"};
-              color: #d0d6d0;
-            }
-
-            tr:nth-child(even) {
-              background-color: ${isDark ? "#2a332a" : "#f2f4f2"};
-            }
-
-            tr:hover {
-              background-color: ${isDark ? "#313931" : "#e0e6e0"};
-            }
-          </style>
-        </head>
-        <body>
-          <div class="container">
-            <h1>
-              <span class="main-title">${title}</span>
-              <span class="tournament-name">${selectedTournament ? selectedTournament.name : "All Tournaments"}</span>
-            </h1>
-
-            ${tableContent}
-          </div>
-          <script src="https://html2canvas.hertzen.com/dist/html2canvas.min.js"></script>
-          <script>
-            const content = document.querySelector('.container');
-            const sendImage = () => {
-              html2canvas(content, {
-                scale: 2,
-                useCORS: true,
-                allowTaint: true,
-                backgroundColor: null,
-                logging: false,
-                width: content.offsetWidth,
-                height: content.offsetHeight
-              }).then(canvas => {
-                const imageData = canvas.toDataURL('image/png', 1.0);
-                window.ReactNativeWebView.postMessage(imageData);
-              });
-            };
-            window.onload = () => {
-              setTimeout(sendImage, 500);
-            };
-          </script>
-        </body>
-      </html>
-    `;
-
-    setWebViewContent(htmlContent);
+  const cannotShare = isLoading || careerStats.length === 0;
+  const sharePicture = (type: PictureType) => {
+    setSheet(null);
+    setIsLoader(true);
+    setWebViewContent(
+      playerStatsPictureHtml({
+        type,
+        batting: inOrder("batting").map((p) => p.row),
+        bowling: inOrder("bowling").map((p) => p.row),
+        playersMap,
+        playerTeamMap,
+        tournamentName: period?.name ?? ALL_TOURNAMENTS.name,
+        isDark,
+      }),
+    );
   };
 
   const handleMessage = async (event: WebViewMessageEvent) => {
@@ -540,323 +287,295 @@ const PlayerCareerSummary = () => {
     setWebViewContent(null);
   };
 
-  const getRankStyle = (index: number) => {
-    if (index === 0) return styles.rankGold;
-    if (index === 1) return styles.rankSilver;
-    if (index === 2) return styles.rankBronze;
-    return null;
-  };
-
-  const renderSortArrow = (active: boolean, dir: SortDir) => {
-    if (!active) return null;
+  const renderHeading = (
+    key: string,
+    label: string,
+    name: string,
+    style: object,
+  ) => {
+    const active = key === sort.key;
     return (
-      <Text style={[styles.sortArrow, themeStyles.sortArrowActive]}>
-        {dir === "asc" ? " ▲" : " ▼"}
-      </Text>
+      <Pressable
+        key={key}
+        onPress={() => sortBy(key)}
+        style={[styles.heading, style, active && { backgroundColor: c.accentSoft }]}
+        accessibilityRole="button"
+        accessibilityLabel={`Sort by ${name}`}
+        accessibilityState={{ selected: active }}
+      >
+        <Text
+          style={[styles.headingText, { color: active ? c.accent : c.inkSoft }]}
+          numberOfLines={1}
+          maxFontSizeMultiplier={1.2}
+        >
+          {label}
+        </Text>
+        {active && (
+          <Icon
+            name={sort.reversed ? "menu-up" : "menu-down"}
+            size={16}
+            color={c.accent}
+            style={styles.headingArrow}
+          />
+        )}
+      </Pressable>
     );
   };
 
-  const renderFrozenRow = (
-    item: playerCareerStats,
-    index: number,
-    activeSortKey: SortKey,
-  ) => (
-    <View
-      style={[
-        styles.frozenRow,
-        themeStyles.row,
-        index % 2 === 0 && themeStyles.rowEven,
-      ]}
-      key={`frozen-${item.playerId}`}
-    >
-      <View style={[styles.rankCell]}>
+  const renderTable = () => {
+    const players = inOrder(discipline);
+    const hiddenWidth =
+      columns.reduce((sum, s) => sum + s.width, 0) - (windowWidth - PLAYER_WIDTH);
+    return (
+      <View style={styles.body}>
         <View
           style={[
-            styles.rankBadge,
-            themeStyles.rankBadge,
-            getRankStyle(index),
-            index < 3 && styles.rankBadgeTop,
+            styles.headings,
+            { backgroundColor: c.btn, borderBottomColor: c.rule },
           ]}
         >
-          <Text
-            style={[
-              styles.rankText,
-              index < 3 ? styles.rankTextTop : themeStyles.rankTextDefault,
-            ]}
-          >
-            {index + 1}
-          </Text>
-        </View>
-      </View>
-      <Text
-        style={[
-          styles.nameCell,
-          themeStyles.nameCell,
-          activeSortKey === "player" && themeStyles.activeSortCell,
-        ]}
-      >
-        {playersMap.get(item.playerId) || item.playerId}
-      </Text>
-    </View>
-  );
-
-  const renderScrollRow = (
-    item: playerCareerStats,
-    index: number,
-    columns: ColumnDef[],
-    activeSortKey: SortKey,
-  ) => (
-    <View
-      style={[
-        styles.scrollRow,
-        themeStyles.row,
-        index % 2 === 0 && themeStyles.rowEven,
-      ]}
-      key={`scroll-${item.playerId}`}
-    >
-      <Text
-        style={[
-          styles.teamCell,
-          themeStyles.teamCell,
-          activeSortKey === "team" && themeStyles.activeSortCell,
-        ]}
-        numberOfLines={1}
-        ellipsizeMode="tail"
-      >
-        {playerTeamMap.get(item.playerId) || "-"}
-      </Text>
-      {columns.map((col) => {
-        const raw = (item as any)[col.key];
-        const display = col.format ? col.format(raw, item) : raw;
-        const isActive = activeSortKey === col.key;
-        return (
-          <Text
-            key={col.key as string}
-            style={[
-              styles.cell,
-              themeStyles.cell,
-              col.numeric && styles.numericCell,
-              col.highlight && styles.highlightCell,
-              col.highlight && themeStyles.highlightCell,
-              isActive && themeStyles.activeSortCell,
-            ]}
-          >
-            {display}
-          </Text>
-        );
-      })}
-    </View>
-  );
-
-  const renderTable = (
-    title: string,
-    data: playerCareerStats[],
-    type: "batting" | "bowling",
-    columns: ColumnDef[],
-    sort: SortConfig,
-    id: string,
-  ) => (
-    <View key={id} style={[styles.table, themeStyles.table]}>
-      <LinearGradient
-        colors={isDark ? ["#1e1b4b", "#312e81"] : ["#4F46E5", "#6366F1"]}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={styles.tableHeader}
-      >
-        <Text style={styles.tableTitle}>{title}</Text>
-      </LinearGradient>
-      <View style={styles.tableBody}>
-        {/* Frozen left column: rank + player */}
-        <View style={[styles.frozenColumn, themeStyles.identityDivider]}>
-          <View
-            style={[
-              styles.frozenHeader,
-              styles.headerRow,
-              themeStyles.headerRow,
-            ]}
-          >
-            <Text style={[styles.rankHeaderCell, themeStyles.headerCell]}>
-              #
-            </Text>
-            <TouchableOpacity
-              onPress={() =>
-                handleSort(type, { key: "player", defaultDir: "asc" })
-              }
-              style={styles.nameHeaderTouch}
-              activeOpacity={0.6}
+          {renderHeading(BY_NAME, "Player", "player name", styles.playerHeading)}
+          <View style={styles.headingsClip}>
+            <Animated.View
+              style={[
+                styles.headingsMoving,
+                { transform: [{ translateX: Animated.multiply(scrollX, -1) }] },
+              ]}
             >
-              <Text style={[styles.headerCellText, themeStyles.headerCell]}>
-                Player
-                {renderSortArrow(sort.key === "player", sort.dir)}
-              </Text>
-            </TouchableOpacity>
+              {columns.map((s: StatDef) =>
+                renderHeading(s.key, s.label, s.name, { width: s.width }),
+              )}
+            </Animated.View>
           </View>
-          {data.map((item, index) => renderFrozenRow(item, index, sort.key))}
         </View>
 
-        {/* Scrollable right side: team + stat columns */}
         <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={styles.scrollArea}
+          ref={listRef}
+          // Another tab starts from the top left.
+          key={discipline}
+          contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
         >
-          <View style={styles.tableContent}>
-            <View style={[styles.headerRow, themeStyles.headerRow]}>
-              <TouchableOpacity
-                onPress={() =>
-                  handleSort(type, { key: "team", defaultDir: "asc" })
-                }
-                style={styles.teamHeaderTouch}
-                activeOpacity={0.6}
-              >
-                <Text
-                  style={[
-                    styles.headerCellText,
-                    themeStyles.headerCell,
-                    styles.headerCellCenter,
-                  ]}
+          <View style={styles.table}>
+            <View style={[styles.playerColumn, { borderRightColor: c.rule }]}>
+              {players.map(({ row, rank }) => (
+                <Pressable
+                  key={row.playerId}
+                  onPress={() => openProfile(row.playerId)}
+                  android_ripple={{ color: c.accentSoft }}
+                  style={[styles.playerCell, { borderBottomColor: c.rule }]}
+                  accessibilityRole="button"
                 >
-                  Team
-                  {renderSortArrow(sort.key === "team", sort.dir)}
-                </Text>
-              </TouchableOpacity>
-              {columns.map((col) => {
-                const isActive = sort.key === col.key;
-                return (
-                  <TouchableOpacity
-                    key={col.key as string}
-                    onPress={() => handleSort(type, col)}
-                    style={[
-                      styles.headerCellTouch,
-                      isActive && themeStyles.activeSortHeader,
-                    ]}
-                    activeOpacity={0.6}
+                  <Text
+                    style={[styles.rank, { color: c.inkSoft }]}
+                    maxFontSizeMultiplier={1.2}
                   >
+                    {rank ?? "-"}
+                  </Text>
+                  <View style={styles.who}>
                     <Text
-                      style={[
-                        styles.headerCellText,
-                        themeStyles.headerCell,
-                        styles.headerCellCenter,
-                        isActive && themeStyles.activeSortHeaderText,
-                      ]}
+                      style={[styles.name, { color: c.ink }]}
+                      numberOfLines={2}
+                      maxFontSizeMultiplier={1.2}
                     >
-                      {col.label}
-                      {renderSortArrow(isActive, sort.dir)}
+                      {nameOf(row.playerId)}
                     </Text>
-                  </TouchableOpacity>
-                );
-              })}
+                    <Text
+                      style={[styles.team, { color: c.inkSoft }]}
+                      numberOfLines={1}
+                      maxFontSizeMultiplier={1.2}
+                    >
+                      {playerTeamMap.get(row.playerId) ?? "-"}
+                    </Text>
+                  </View>
+                </Pressable>
+              ))}
             </View>
-            {data.map((item, index) =>
-              renderScrollRow(item, index, columns, sort.key),
-            )}
+
+            <Animated.ScrollView
+              horizontal
+              bounces={false}
+              overScrollMode="never"
+              showsHorizontalScrollIndicator={false}
+              onScroll={followSideways}
+              scrollEventThrottle={16}
+            >
+              <View>
+                {players.map(({ row }) => (
+                  <View
+                    key={row.playerId}
+                    style={[styles.figures, { borderBottomColor: c.rule }]}
+                  >
+                    {columns.map((s) => {
+                      const active = s.key === sort.key;
+                      return (
+                        <View
+                          key={s.key}
+                          style={[
+                            styles.figureCell,
+                            { width: s.width },
+                            active && { backgroundColor: c.accentSoft },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.figure,
+                              { color: c.ink },
+                              active && styles.figureActive,
+                            ]}
+                            numberOfLines={1}
+                            maxFontSizeMultiplier={1.2}
+                            accessibilityLabel={`${s.name} ${displayStat(s, row)}`}
+                          >
+                            {displayStat(s, row)}
+                          </Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+                ))}
+              </View>
+            </Animated.ScrollView>
           </View>
         </ScrollView>
-      </View>
-    </View>
-  );
 
-  return (
-    <View
-      style={[
-        styles.container,
-        themeStyles.container,
-        { paddingBottom: insets.bottom, paddingTop: insets.top },
-      ]}
-    >
-      <View style={[styles.dropdownContainer, themeStyles.dropdownContainer]}>
-        <TournamentDropdown
-          selectedTournament={selectedTournament}
-          onTournamentSelect={setSelectedTournament}
-          isAllTournaments={true}
-          compact
-        />
-      </View>
-      <ScrollView style={styles.content}>
-        {renderTable(
-          "Batting Records",
-          sortedBatting,
-          "batting",
-          BATTING_COLUMNS,
-          battingSort,
-          "1",
-        )}
-        {renderTable(
-          "Bowling Records",
-          sortedBowling,
-          "bowling",
-          BOWLING_COLUMNS,
-          bowlingSort,
-          "2",
-        )}
-      </ScrollView>
-      <View style={[styles.footer, themeStyles.footer]}>
-        <View style={styles.buttonContainer}>
-          <View style={styles.topRow}>
-            <TouchableOpacity
-              onPress={() => exportAsImage("batting")}
-              style={styles.battingButton}
-              activeOpacity={0.8}
-            >
-              <LinearGradient
-                colors={["#4F46E5", "#6366F1"]}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 0 }}
-                style={styles.gradientButton}
-              >
-                <Icon
-                  name="cricket"
-                  type="material-community"
-                  size={18}
-                  color="white"
-                />
-                <Text style={styles.shareButtonText}>Batting</Text>
-              </LinearGradient>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              onPress={() => exportAsImage("bowling")}
-              style={styles.bowlingButton}
-              activeOpacity={0.8}
-            >
-              <LinearGradient
-                colors={["#7C3AED", "#8B5CF6"]}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 0 }}
-                style={styles.gradientButton}
-              >
-                <Icon
-                  name="basketball"
-                  type="material-community"
-                  size={18}
-                  color="white"
-                />
-                <Text style={styles.shareButtonText}>Bowling</Text>
-              </LinearGradient>
-            </TouchableOpacity>
-          </View>
-
-          <TouchableOpacity
-            onPress={() => exportAsImage("all")}
-            activeOpacity={0.8}
+        {/* A shadow on the right for as long as there are more columns. */}
+        {hiddenWidth > 0 && (
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.moreShadow,
+              {
+                opacity: scrollX.interpolate({
+                  inputRange: [hiddenWidth - 20, hiddenWidth],
+                  outputRange: [1, 0],
+                  extrapolate: "clamp",
+                }),
+              },
+            ]}
           >
             <LinearGradient
-              colors={isDark ? ["#4F46E5", "#7C3AED"] : ["#4338CA", "#6D28D9"]}
+              colors={["transparent", isDark ? "rgba(0,0,0,0.6)" : "rgba(0,0,0,0.14)"]}
               start={{ x: 0, y: 0 }}
               end={{ x: 1, y: 0 }}
-              style={[styles.gradientButton, styles.shareAllButton]}
-            >
-              <Icon
-                name="share-variant"
-                type="material-community"
-                size={18}
-                color="white"
-              />
-              <Text style={styles.shareButtonText}>Share All Stats</Text>
-            </LinearGradient>
-          </TouchableOpacity>
-        </View>
+              style={styles.body}
+            />
+          </Animated.View>
+        )}
       </View>
+    );
+  };
+
+  const renderBody = () => {
+    if (isLoading) {
+      return <ActivityIndicator size="large" color={c.accent} style={styles.wait} />;
+    }
+    if (hasFailed) {
+      return (
+        <View style={styles.message}>
+          <Text style={[styles.messageText, { color: c.inkSoft }]}>
+            Couldn&apos;t load the stats.
+          </Text>
+          <Pressable
+            onPress={retry}
+            style={[styles.retry, { backgroundColor: c.accentFill }]}
+          >
+            <Text style={styles.retryText}>Try again</Text>
+          </Pressable>
+        </View>
+      );
+    }
+    if (careerStats.length === 0) {
+      return (
+        <View style={styles.message}>
+          <Text style={[styles.messageText, { color: c.inkSoft }]}>
+            No stats here yet.
+          </Text>
+        </View>
+      );
+    }
+    return renderTable();
+  };
+
+  return (
+    <View style={[styles.container, { backgroundColor: c.surface }]}>
+      <View style={styles.topBar}>
+        <Pressable
+          onPress={() => setSheet("period")}
+          disabled={!period}
+          style={styles.periodButton}
+          accessibilityRole="button"
+          accessibilityLabel={`Tournament: ${period?.name ?? ""}. Change`}
+        >
+          <Text style={[styles.periodName, { color: c.ink }]} numberOfLines={1}>
+            {period?.name ?? " "}
+          </Text>
+          <Icon name="chevron-down" size={22} color={c.ink} />
+        </Pressable>
+        <Pressable
+          onPress={() => setSheet("share")}
+          disabled={cannotShare}
+          hitSlop={8}
+          style={[
+            styles.shareButton,
+            { backgroundColor: c.btn, opacity: cannotShare ? 0.4 : 1 },
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel="Share stats as a picture"
+        >
+          <Icon name="share-variant" size={20} color={c.ink} />
+        </Pressable>
+      </View>
+
+      <View style={[styles.tabTrack, { backgroundColor: c.btn }]}>
+        {DISCIPLINES.map(({ key, label }) => {
+          const active = key === discipline;
+          return (
+            <Pressable
+              key={key}
+              onPress={() => pickDiscipline(key)}
+              style={[styles.tab, active && { backgroundColor: c.accentFill }]}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: active }}
+            >
+              <Text
+                style={[styles.tabText, { color: active ? "#ffffff" : c.inkSoft }]}
+              >
+                {label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      <View style={styles.body}>{renderBody()}</View>
+
+      <Sheet
+        visible={sheet === "period"}
+        title="Tournament"
+        onClose={() => setSheet(null)}
+        c={c}
+        options={periods.map((p) => ({
+          key: p.id,
+          label: p.name,
+          selected: p.id === periodId,
+          onPress: () => {
+            setPeriod(p);
+            setSheet(null);
+          },
+        }))}
+      />
+      <Sheet
+        visible={sheet === "share"}
+        title="Share as a picture"
+        onClose={() => setSheet(null)}
+        c={c}
+        options={[
+          { key: "batting", label: "Batting", onPress: () => sharePicture("batting") },
+          { key: "bowling", label: "Bowling", onPress: () => sharePicture("bowling") },
+          { key: "all", label: "Both", onPress: () => sharePicture("all") },
+        ]}
+      />
+
       {webViewContent && (
         <WebView
           source={{ html: webViewContent }}
@@ -871,383 +590,214 @@ const PlayerCareerSummary = () => {
   );
 };
 
+type SheetOption = {
+  key: string;
+  label: string;
+  selected?: boolean;
+  onPress: () => void;
+};
+
+const Sheet = ({
+  visible,
+  title,
+  options,
+  onClose,
+  c,
+}: {
+  visible: boolean;
+  title: string;
+  options: SheetOption[];
+  onClose: () => void;
+  c: Theme;
+}) => {
+  const insets = useSafeAreaInsets();
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      statusBarTranslucent
+      navigationBarTranslucent
+      animationType="fade"
+      onRequestClose={onClose}
+    >
+      <View style={styles.sheetRoot}>
+        <Pressable
+          style={[StyleSheet.absoluteFill, styles.sheetBackdrop]}
+          onPress={onClose}
+          accessibilityLabel="Close"
+        />
+        <View
+          style={[
+            styles.sheet,
+            { backgroundColor: c.surface, paddingBottom: insets.bottom + 12 },
+          ]}
+        >
+          <Text style={[styles.sheetTitle, { color: c.inkSoft }]}>{title}</Text>
+          <ScrollView>
+            {options.map((o) => (
+              <Pressable
+                key={o.key}
+                onPress={o.onPress}
+                android_ripple={{ color: c.accentSoft }}
+                style={styles.sheetOption}
+                accessibilityRole="button"
+                accessibilityState={{ selected: !!o.selected }}
+              >
+                <Text
+                  style={[
+                    styles.sheetOptionText,
+                    { color: o.selected ? c.accent : c.ink },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {o.label}
+                </Text>
+                {o.selected && <Icon name="check" size={20} color={c.accent} />}
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
+  );
+};
+
+// Both halves of the table are drawn separately, so their rows line up only
+// because every row has the same height.
+const ROW_HEIGHT = 64;
+const PLAYER_WIDTH = 164;
+
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  dropdownContainer: {
-    paddingHorizontal: 12,
-    paddingTop: 6,
-    paddingBottom: 0,
-    borderBottomWidth: 0,
-    zIndex: 1000,
-    elevation: 1000,
-  },
-  content: {
-    flex: 1,
-    paddingHorizontal: 12,
-    marginTop: 0,
-  },
-  footer: {
-    padding: 10,
-    borderTopWidth: 1,
-  },
-  table: {
-    borderRadius: 16,
-    overflow: "hidden",
-    marginVertical: 6,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.15,
-    shadowRadius: 12,
-    elevation: 5,
-  },
-  tableHeader: {
-    paddingVertical: 14,
+  container: { flex: 1 },
+  topBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
     paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 10,
   },
-  tableTitle: {
-    fontSize: 18,
-    fontWeight: "800",
-    color: "#FFFFFF",
-    letterSpacing: 1.2,
-    textTransform: "uppercase",
-    textAlign: "center",
-  },
-  tableContent: {
-    flexDirection: "column",
-  },
-  tableBody: {
+  periodButton: {
     flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 1,
+    minHeight: 40,
+    gap: 2,
   },
-  frozenColumn: {
-    flexDirection: "column",
-  },
-  frozenHeader: {
-    width: 150,
-  },
-  scrollArea: {
-    flex: 1,
-  },
-  headerRow: {
-    flexDirection: "row",
-    paddingVertical: 12,
-    paddingHorizontal: 6,
-    borderBottomWidth: 2,
-    alignItems: "stretch",
-    minHeight: 56,
-  },
-  headerCellTouch: {
-    flex: 1,
-    minWidth: 60,
-    justifyContent: "center",
-    paddingHorizontal: 4,
-    borderRadius: 6,
-  },
-  nameHeaderTouch: {
-    flex: 1,
-    justifyContent: "center",
-    paddingHorizontal: 4,
-  },
-  teamHeaderTouch: {
-    minWidth: 80,
-    justifyContent: "center",
-    paddingHorizontal: 4,
-  },
-  headerCellText: {
-    fontWeight: "700",
-    fontSize: 11,
-    textTransform: "uppercase",
-    letterSpacing: 0.6,
-    textAlign: "left",
-  },
-  headerCellCenter: {
-    textAlign: "center",
-  },
-  headerCell: {
-    flex: 1,
-    fontWeight: "700",
-    textAlign: "center",
-    fontSize: 11,
-    minWidth: 60,
-    textTransform: "uppercase",
-    letterSpacing: 0.6,
-  },
-  rankHeaderCell: {
+  periodName: { fontSize: 20, fontWeight: "700", flexShrink: 1 },
+  shareButton: {
     width: 40,
-    fontWeight: "700",
-    textAlign: "center",
-    fontSize: 11,
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
-    textAlignVertical: "center",
+    height: 40,
+    borderRadius: 20,
+    alignItems: "center",
+    justifyContent: "center",
   },
-  cell: {
+  tabTrack: {
+    flexDirection: "row",
+    borderRadius: 10,
+    padding: 4,
+    marginHorizontal: 16,
+  },
+  tab: {
     flex: 1,
-    textAlign: "center",
-    paddingVertical: 12,
-    paddingHorizontal: 4,
-    fontSize: 13,
-    fontWeight: "500",
-    minWidth: 60,
-    textAlignVertical: "center",
+    minHeight: 40,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 7,
   },
-  numericCell: {
-    fontVariant: ["tabular-nums"],
+  tabText: { fontSize: 14, fontWeight: "600" },
+  body: { flex: 1 },
+  wait: { marginTop: 64 },
+
+  headings: {
+    flexDirection: "row",
+    marginTop: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  highlightCell: {
-    fontWeight: "800",
+  headingsClip: { flex: 1, overflow: "hidden" },
+  headingsMoving: { flexDirection: "row" },
+  heading: { height: 44, alignItems: "center", justifyContent: "center" },
+  playerHeading: {
+    width: PLAYER_WIDTH,
+    alignItems: "flex-start",
+    paddingLeft: 16,
   },
-  nameCell: {
-    flex: 1,
-    textAlign: "left",
-    paddingVertical: 8,
-    paddingHorizontal: 4,
+  headingText: { fontSize: 13, fontWeight: "700" },
+  headingArrow: { position: "absolute", bottom: 0 },
+
+  moreShadow: {
+    position: "absolute",
+    top: 12,
+    bottom: 0,
+    right: 0,
+    width: 18,
+  },
+
+  table: { flexDirection: "row" },
+  playerColumn: {
+    width: PLAYER_WIDTH,
+    borderRightWidth: StyleSheet.hairlineWidth,
+  },
+  playerCell: {
+    height: ROW_HEIGHT,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingLeft: 16,
+    paddingRight: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  rank: {
+    width: 26,
     fontSize: 13,
     fontWeight: "600",
-    flexWrap: "wrap",
-    textAlignVertical: "center",
+    fontVariant: ["tabular-nums"],
   },
-  teamCell: {
-    minWidth: 80,
-    textAlign: "center",
-    paddingVertical: 12,
-    paddingHorizontal: 4,
-    fontSize: 11,
-    fontWeight: "500",
-    textAlignVertical: "center",
-  },
-  rankCell: {
-    width: 36,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingVertical: 6,
-  },
-  rankBadge: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  rankBadgeTop: {
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.3,
-    shadowRadius: 3,
-    elevation: 3,
-  },
-  rankText: {
-    fontSize: 12,
-    fontWeight: "800",
-  },
-  rankTextTop: {
-    color: "#FFFFFF",
-  },
-  rankGold: {
-    backgroundColor: "#F59E0B",
-  },
-  rankSilver: {
-    backgroundColor: "#9CA3AF",
-  },
-  rankBronze: {
-    backgroundColor: "#D97706",
-  },
-  row: {
+  who: { flex: 1 },
+  name: { fontSize: 15, lineHeight: 18, fontWeight: "700" },
+  team: { fontSize: 12, marginTop: 1 },
+  figures: {
+    height: ROW_HEIGHT,
     flexDirection: "row",
-    paddingVertical: 2,
-    paddingHorizontal: 6,
-    alignItems: "center",
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  frozenRow: {
-    flexDirection: "row",
-    paddingVertical: 2,
-    paddingHorizontal: 6,
-    alignItems: "center",
-    width: 150,
-    minHeight: 56,
-  },
-  scrollRow: {
-    flexDirection: "row",
-    paddingVertical: 2,
-    paddingHorizontal: 6,
-    alignItems: "center",
-    minHeight: 56,
-  },
-  sortArrow: {
-    fontSize: 9,
-    fontWeight: "800",
-  },
-  buttonContainer: {
-    gap: 8,
-    paddingHorizontal: 4,
-  },
-  topRow: {
-    flexDirection: "row",
-    gap: 8,
-  },
-  battingButton: {
-    flex: 1,
-    borderRadius: 12,
-    overflow: "hidden",
-  },
-  bowlingButton: {
-    flex: 1,
-    borderRadius: 12,
-    overflow: "hidden",
-  },
-  gradientButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    borderRadius: 12,
-  },
-  shareAllButton: {
-    marginTop: 0,
-  },
-  shareButtonText: {
-    fontSize: 14,
-    fontWeight: "700",
-    color: "#FFFFFF",
-    letterSpacing: 0.5,
-  },
-});
+  figureCell: { alignItems: "center", justifyContent: "center" },
+  figure: { fontSize: 16, fontVariant: ["tabular-nums"] },
+  figureActive: { fontWeight: "800" },
 
-const darkStyles = StyleSheet.create({
-  container: {
-    backgroundColor: "#0F0D23",
+  message: { alignItems: "center", paddingVertical: 64, gap: 16 },
+  messageText: { fontSize: 15 },
+  retry: {
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 20,
+    borderRadius: 10,
   },
-  dropdownContainer: {
-    borderBottomColor: "#2D2B55",
-  },
-  footer: {
-    backgroundColor: "#151331",
-    borderTopColor: "#2D2B55",
-  },
-  table: {
-    backgroundColor: "#1A1835",
-    borderWidth: 1,
-    borderColor: "#2D2B55",
-  },
-  headerRow: {
-    backgroundColor: "#1E1B4B",
-    borderBottomColor: "#4F46E5",
-  },
-  headerCell: {
-    color: "#A5B4FC",
-  },
-  cell: {
-    color: "#CBD5E1",
-  },
-  highlightCell: {
-    color: "#F9FAFB",
-  },
-  nameCell: {
-    color: "#A5B4FC",
-  },
-  teamCell: {
-    color: "#94A3B8",
-  },
-  row: {
-    borderBottomColor: "#2D2B55",
-    borderBottomWidth: 1,
-  },
-  rowEven: {
-    backgroundColor: "#14122E",
-  },
-  rankBadge: {
-    backgroundColor: "#374151",
-  },
-  rankTextDefault: {
-    color: "#D1D5DB",
-  },
-  identityDivider: {
-    borderRightWidth: 1,
-    borderRightColor: "#2D2B55",
-  },
-  activeSortHeader: {
-    backgroundColor: "#312E81",
-  },
-  activeSortHeaderText: {
-    color: "#FFFFFF",
-  },
-  activeSortCell: {
-    backgroundColor: "rgba(99, 102, 241, 0.12)",
-    color: "#FFFFFF",
-  },
-  sortArrowActive: {
-    color: "#FBBF24",
-  },
-});
+  retryText: { color: "#ffffff", fontSize: 15, fontWeight: "600" },
 
-const lightStyles = StyleSheet.create({
-  container: {
-    backgroundColor: "#F8FAFC",
+  sheetRoot: { flex: 1, justifyContent: "flex-end" },
+  sheetBackdrop: { backgroundColor: "rgba(0,0,0,0.5)" },
+  sheet: {
+    maxHeight: "70%",
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    paddingTop: 18,
   },
-  dropdownContainer: {
-    borderBottomColor: "#E2E8F0",
+  sheetTitle: {
+    fontSize: 13,
+    fontWeight: "600",
+    paddingHorizontal: 20,
+    paddingBottom: 6,
   },
-  footer: {
-    backgroundColor: "#FFFFFF",
-    borderTopColor: "#E2E8F0",
+  sheetOption: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+    minHeight: 52,
+    paddingHorizontal: 20,
   },
-  table: {
-    backgroundColor: "#FFFFFF",
-    borderWidth: 1,
-    borderColor: "#E2E8F0",
-  },
-  headerRow: {
-    backgroundColor: "#EEF2FF",
-    borderBottomColor: "#4F46E5",
-  },
-  headerCell: {
-    color: "#4338CA",
-  },
-  cell: {
-    color: "#475569",
-  },
-  highlightCell: {
-    color: "#111827",
-  },
-  nameCell: {
-    color: "#4338CA",
-  },
-  teamCell: {
-    color: "#6B7280",
-  },
-  row: {
-    borderBottomColor: "#F1F5F9",
-    borderBottomWidth: 1,
-  },
-  rowEven: {
-    backgroundColor: "#F5F7FF",
-  },
-  rankBadge: {
-    backgroundColor: "#E5E7EB",
-  },
-  rankTextDefault: {
-    color: "#6B7280",
-  },
-  identityDivider: {
-    borderRightWidth: 1,
-    borderRightColor: "#E2E8F0",
-  },
-  activeSortHeader: {
-    backgroundColor: "#C7D2FE",
-  },
-  activeSortHeaderText: {
-    color: "#3730A3",
-  },
-  activeSortCell: {
-    backgroundColor: "#EEF2FF",
-    color: "#1E1B4B",
-  },
-  sortArrowActive: {
-    color: "#4338CA",
-  },
+  sheetOptionText: { fontSize: 16, fontWeight: "600", flexShrink: 1 },
 });
 
 export default PlayerCareerSummary;

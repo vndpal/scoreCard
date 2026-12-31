@@ -259,27 +259,19 @@ const PlayerCareerSummary = () => {
     });
 
   const cannotShare = isLoading || careerStats.length === 0;
-  const pictureHtml = (type: PictureType) => {
-    const sortedBy = (d: Discipline) =>
-      STATS[d].find((s) => s.key === sorts[d].key);
-    return playerStatsPictureHtml({
+  const pictureHtml = (type: PictureType) =>
+    playerStatsPictureHtml({
       type,
       players: {
         batting: inOrder("batting"),
         bowling: inOrder("bowling"),
         fielding: inOrder("fielding"),
       },
-      sortedBy: {
-        batting: sortedBy("batting"),
-        bowling: sortedBy("bowling"),
-        fielding: sortedBy("fielding"),
-      },
       playersMap,
       playerTeamMap,
       tournamentName: period?.name ?? ALL_TOURNAMENTS.name,
       isDark,
     });
-  };
 
   const sharePicture = async (base64Data: string) => {
     const fileName = `player_career_summary_${Date.now()}.png`;

@@ -80,13 +80,33 @@ describe("the fun touches", () => {
     expect([...bestAt(rows, "batting", sixes)]).toEqual(["a"]);
   });
 
-  it("gives none when everyone is level, at zero, or the stat is no prize", () => {
+  it("gives none when everyone is level or at zero", () => {
     const level = ["a", "b", "c", "d", "e", "f"].map((id) => hitter(id, 2));
     expect(medalsFor(rankPlayers(level, "batting", sixes), sixes).size).toBe(0);
     expect(bestAt(level, "batting", sixes).size).toBe(0);
     expect(bestAt([hitter("a", 0)], "batting", sixes).size).toBe(0);
-    const balls = stat("batting", "ballsFaced");
-    expect(bestAt([hitter("a", 1)], "batting", balls).size).toBe(0);
+  });
+
+  it("marks every column, and all who are level for the best", () => {
+    const rows = [
+      player("a", { runs: 9, ballsFaced: 30, matches: 5, catches: 2 }),
+      player("b", { runs: 8, ballsFaced: 20, matches: 5, catches: 1 }),
+      player("c", { runs: 7, ballsFaced: 10, matches: 4, catches: 1 }),
+      player("neverBatted", { matches: 3, catches: 4 }),
+    ];
+    const bests = (key: string) => [...bestAt(rows, "batting", stat("batting", key))];
+    expect(bests("ballsFaced")).toEqual(["a"]);
+    expect(bests("matches")).toEqual(["a", "b"]);
+    expect(bests("fielding")).toEqual(["neverBatted"]);
+  });
+
+  it("marks the fewest extras, but only among players who bowled", () => {
+    const rows = [
+      player("never", { extras: 0 }),
+      player("wild", { overs: 4, extras: 6 }),
+      player("tidy", { overs: 4, extras: 1 }),
+    ];
+    expect([...bestAt(rows, "bowling", stat("bowling", "extras"))]).toEqual(["tidy"]);
   });
 
   it("fills the bar fully for the best economy, not the highest", () => {

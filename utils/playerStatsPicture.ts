@@ -2,12 +2,13 @@ import {
   bestAt,
   Discipline,
   displayStat,
-  medalsFor,
+  formatRate,
   RankedPlayer,
   StatDef,
   STATS,
 } from "@/utils/playerRanking";
 
+/** "all" is batting and bowling together, without fielding. */
 export type PictureType = Discipline | "all";
 
 /** What the page posts back when it couldn't draw the picture. */
@@ -16,10 +17,58 @@ export const PICTURE_FAILED = "picture-failed";
 export const MAKE_PICTURE = "window.makePicture(); true;";
 
 const TITLES: Record<PictureType, string> = {
-  batting: "Batting stats",
-  bowling: "Bowling stats",
-  fielding: "Fielding stats",
-  all: "Player stats",
+  batting: "Batting Stats",
+  bowling: "Bowling Stats",
+  fielding: "Fielding Stats",
+  all: "Player Stats",
+};
+
+const HEADINGS: Record<Discipline, string> = {
+  batting: "Batting Records",
+  bowling: "Bowling Records",
+  fielding: "Fielding Records",
+};
+
+/** The picture has its own column order and headings, wider than the screen's. */
+const column = (
+  discipline: Discipline,
+  key: string,
+  label: string,
+  format?: StatDef["format"],
+): StatDef => {
+  const stat = STATS[discipline].find((s) => s.key === key)!;
+  return { ...stat, label, format: format ?? stat.format };
+};
+
+const COLUMNS: Record<Discipline, StatDef[]> = {
+  batting: [
+    column("batting", "runs", "Runs"),
+    column("batting", "ballsFaced", "Balls"),
+    column("batting", "sixes", "Sixes"),
+    column("batting", "fours", "Fours"),
+    column("batting", "strikeRate", "SR", (row) =>
+      formatRate(row.strikeRate, 2),
+    ),
+    column("batting", "average", "Avg", (row) => formatRate(row.average, 2)),
+    column("batting", "notOuts", "NO"),
+    column("batting", "fielding", "Catches"),
+    column("batting", "innings", "Innings"),
+    column("batting", "matchesWon", "Wins"),
+    column("batting", "matches", "Matches"),
+  ],
+  bowling: [
+    column("bowling", "overs", "Overs"),
+    column("bowling", "runsConceded", "Runs"),
+    column("bowling", "wickets", "Wickets"),
+    column("bowling", "bowlingEconomy", "Eco"),
+    column("bowling", "extras", "Extras"),
+    column("bowling", "sixesConceded", "6s"),
+    column("bowling", "foursConceded", "4s"),
+    column("bowling", "fielding", "Catches"),
+    column("bowling", "matchesWon", "Wins"),
+    column("bowling", "matches", "Matches"),
+  ],
+  fielding: STATS.fielding,
 };
 
 const escapeHtml = (text: string) =>
@@ -35,7 +84,6 @@ const escapeHtml = (text: string) =>
 export const playerStatsPictureHtml = ({
   type,
   players,
-  sortedBy,
   playersMap,
   playerTeamMap,
   tournamentName,
@@ -44,93 +92,136 @@ export const playerStatsPictureHtml = ({
   type: PictureType;
   /** In the order to show them. */
   players: Record<Discipline, RankedPlayer[]>;
-  /** undefined = by name, so no medals. */
-  sortedBy: Record<Discipline, StatDef | undefined>;
   playersMap: Map<string, string>;
   playerTeamMap: Map<string, string>;
   tournamentName: string;
   isDark: boolean;
 }): string => {
   const table = (discipline: Discipline) => {
-    const columns = STATS[discipline];
-    const ranked = players[discipline];
-    const rows = ranked.map((p) => p.row);
+    const columns = COLUMNS[discipline];
+    const rows = players[discipline].map((p) => p.row);
     const best = new Map(
       columns.map((s) => [s.key, bestAt(rows, discipline, s)]),
     );
-    const sorted = sortedBy[discipline];
-    const medals = medalsFor(ranked, sorted);
     return `
-      ${type === "all" ? `<h2>${TITLES[discipline]}</h2>` : ""}
+      <h2>${HEADINGS[discipline]}</h2>
       <table>
         <tr>
-          <th></th><th class="left">Player</th><th class="left">Team</th>
+          <th>Player</th>
+          <th>Team</th>
           ${columns.map((s) => `<th>${s.label}</th>`).join("")}
         </tr>
-        ${ranked
+        ${rows
           .slice(0, 50)
-          .map(({ row, rank }) => {
-            const medal = medals.get(row.playerId);
-            return `<tr>
-              <td class="rank"><span class="${medal ? `medal m${medal}` : ""}">${rank ?? "-"}</span></td>
-              <td class="left name">${escapeHtml(playersMap.get(row.playerId) || row.playerId)}</td>
-              <td class="left team">${escapeHtml(playerTeamMap.get(row.playerId) || "-")}</td>
+          .map(
+            (row) => `<tr>
+              <td>${escapeHtml(playersMap.get(row.playerId) || row.playerId)}</td>
+              <td>${escapeHtml(playerTeamMap.get(row.playerId) || "-")}</td>
               ${columns
                 .map((s) => {
                   const isBest = best.get(s.key)?.has(row.playerId);
-                  const cell = s.key === sorted?.key ? "sorted" : "";
-                  return `<td class="${cell}"><span class="${isBest ? "best" : ""}">${displayStat(s, row)}</span></td>`;
+                  return `<td${isBest ? ' class="best"' : ""}>${displayStat(s, row)}</td>`;
                 })
                 .join("")}
-            </tr>`;
-          })
+            </tr>`,
+          )
           .join("")}
       </table>`;
   };
 
   const tables =
     type === "all"
-      ? (["batting", "bowling", "fielding"] as const).map(table).join("")
+      ? (["batting", "bowling"] as const).map(table).join("")
       : table(type);
-
-  const ink = isDark ? "#ffffff" : "#1f2429";
-  const soft = isDark ? "#b0b6bd" : "#5f666d";
-  const rule = isDark ? "#34383f" : "#e3e7ea";
 
   return `
     <html>
       <head>
         <meta charset="UTF-8">
-        <meta name="viewport" content="width=1200">
+        <meta name="viewport" content="width=1258">
         <style>
-          * { box-sizing: border-box; }
-          body { margin: 0; font-family: Roboto, Arial, sans-serif; color: ${ink}; }
-          .container { width: 1200px; background: ${isDark ? "#1e1e1e" : "#ffffff"}; padding-bottom: 28px; }
-          .top { background: #086a8b; color: #ffffff; padding: 32px 36px; }
-          .title { font-size: 46px; font-weight: 800; }
-          .tournament { font-size: 26px; margin-top: 6px; color: #cfe8f1; }
-          h2 { font-size: 30px; margin: 32px 36px 4px; }
-          table { width: 1160px; margin: 14px 20px 0; border-collapse: collapse; font-size: 21px; }
-          th { color: ${soft}; font-size: 18px; padding: 14px 6px; border-bottom: 2px solid ${rule}; }
-          td { text-align: center; height: 54px; padding: 0 6px; border-bottom: 1px solid ${rule}; }
-          .left { text-align: left; }
-          .name { font-weight: 700; font-size: 23px; }
-          .team { color: ${soft}; font-size: 18px; }
-          .rank { width: 56px; color: ${soft}; font-weight: 700; }
-          .medal { display: inline-block; width: 36px; height: 36px; line-height: 36px; border-radius: 18px; color: #3b2a00; }
-          .m1 { background: #f6c445; }
-          .m2 { background: #c9d0d6; }
-          .m3 { background: #dd9a62; }
-          .sorted { background: ${isDark ? "#25363e" : "#e6f2f6"}; font-weight: 800; }
-          .best { display: inline-block; height: 34px; line-height: 34px; padding: 0 10px; border-radius: 17px; background: #f6c445; color: #3b2a00; font-weight: 800; }
+          body {
+            font-family: Arial, sans-serif;
+            background-color: ${isDark ? "#1a1a1a" : "#e8ebe8"};
+            color: ${isDark ? "#d0d6d0" : "#2d3d2d"};
+          }
+
+          .container {
+            width: 1200px;
+            padding: 20px;
+            background-color: ${isDark ? "#242824" : "#ffffff"};
+            border: 1px solid ${isDark ? "#2d3d2d" : "#c8d6c8"};
+            box-shadow: 0 6px 12px ${isDark ? "rgba(0, 0, 0, 0.7)" : "rgba(45, 61, 45, 0.1)"};
+          }
+
+          h1 {
+            text-align: center;
+            color: ${isDark ? "#8ba88b" : "#3c4f3c"};
+            margin: 24px 0;
+            padding-bottom: 12px;
+            border-bottom: 3px solid ${isDark ? "#5c715c" : "#3c4f3c"};
+          }
+
+          h1 .main-title {
+            display: block;
+            font-size: 36px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            margin-bottom: 8px;
+          }
+
+          h1 .tournament-name {
+            display: block;
+            font-size: 24px;
+            font-weight: 600;
+            letter-spacing: 1px;
+            color: ${isDark ? "#7a917a" : "#4a5d4a"};
+          }
+
+          h2 {
+            color: ${isDark ? "#8ba88b" : "#3c4f3c"};
+            font-size: 24px;
+            font-weight: 600;
+            margin: 20px 0;
+            padding-left: 12px;
+            border-left: 4px solid ${isDark ? "#5c715c" : "#3c4f3c"};
+          }
+
+          table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-bottom: 20px;
+            border: 1px solid ${isDark ? "#2d3d2d" : "#c8d6c8"};
+          }
+
+          th, td {
+            border: 1px solid ${isDark ? "#3d4d3d" : "#c8d6c8"};
+            padding: 12px;
+            text-align: left;
+          }
+
+          th {
+            background-color: ${isDark ? "#3c4f3c" : "#4a5d4a"};
+            color: #d0d6d0;
+          }
+
+          tr:nth-child(even) {
+            background-color: ${isDark ? "#2a332a" : "#f2f4f2"};
+          }
+
+          td.best {
+            color: ${isDark ? "#7fd69a" : "#1f7a3d"};
+            font-weight: 800;
+          }
         </style>
       </head>
       <body>
         <div class="container">
-          <div class="top">
-            <div class="title">${TITLES[type]}</div>
-            <div class="tournament">${escapeHtml(tournamentName)}</div>
-          </div>
+          <h1>
+            <span class="main-title">${TITLES[type]}</span>
+            <span class="tournament-name">${escapeHtml(tournamentName)}</span>
+          </h1>
           ${tables}
         </div>
         <script src="https://html2canvas.hertzen.com/dist/html2canvas.min.js" async></script>

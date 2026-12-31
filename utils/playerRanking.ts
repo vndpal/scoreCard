@@ -14,6 +14,8 @@ export type StatDef = {
   format?: (row: playerCareerStats) => string;
   /** The lower number is listed first (economy, runs given). */
   lowerIsBetter?: boolean;
+  /** Worth celebrating: gets medals, and its best figure is marked in gold. */
+  prized?: boolean;
 };
 
 const num = (v: unknown) =>
@@ -56,9 +58,27 @@ const FIELDING: StatDef = {
 const WINS = count("matchesWon", "W", "Wins", 50);
 const MATCHES = count("matches", "M", "Matches", 50);
 
+const PRIZED = new Set([
+  "runs",
+  "strikeRate",
+  "average",
+  "sixes",
+  "fours",
+  "wickets",
+  "bowlingEconomy",
+  "fielding",
+  "catches",
+  "runOuts",
+  "stumpings",
+  "matchesWon",
+]);
+
+const markPrized = (stats: StatDef[]) =>
+  stats.map((stat) => ({ ...stat, prized: PRIZED.has(stat.key) }));
+
 /** Every stat, in column order. The first one is the default ranking. */
 export const STATS: Record<Discipline, StatDef[]> = {
-  batting: [
+  batting: markPrized([
     count("runs", "Runs", "Runs", 62),
     count("ballsFaced", "Balls", "Balls faced", 62),
     {
@@ -84,8 +104,8 @@ export const STATS: Record<Discipline, StatDef[]> = {
     FIELDING,
     WINS,
     MATCHES,
-  ],
-  bowling: [
+  ]),
+  bowling: markPrized([
     count("wickets", "Wkts", "Wickets", 62),
     {
       key: "overs",
@@ -112,15 +132,15 @@ export const STATS: Record<Discipline, StatDef[]> = {
     FIELDING,
     WINS,
     MATCHES,
-  ],
-  fielding: [
+  ]),
+  fielding: markPrized([
     { ...FIELDING, label: "Total", name: "All dismissals", width: 64 },
     count("catches", "Catches", "Catches", 78),
     count("runOuts", "Run outs", "Run outs", 82),
     count("stumpings", "Stumpings", "Stumpings", 92),
     { ...WINS, label: "Wins", width: 62 },
     { ...MATCHES, label: "Matches", width: 80 },
-  ],
+  ]),
 };
 
 export const displayStat = (stat: StatDef, row: playerCareerStats) =>
@@ -184,4 +204,48 @@ export const rankPlayers = (
     .forEach((row) => players.push({ row, rank: null }));
 
   return players;
+};
+
+/** More holders than this and "the best" is no longer special. */
+const MAX_HOLDERS = 3;
+
+/** Who holds the best figure for a stat; nobody when it is shared too widely. */
+export const bestAt = (
+  rows: playerCareerStats[],
+  discipline: Discipline,
+  stat: StatDef,
+): Set<string> => {
+  if (!stat.prized) return new Set();
+  const holders = rankPlayers(rows, discipline, stat).filter(
+    (p) => p.rank === 1 && (stat.lowerIsBetter || stat.value(p.row) > 0),
+  );
+  return new Set(
+    holders.length <= MAX_HOLDERS ? holders.map((p) => p.row.playerId) : [],
+  );
+};
+
+/** Gold, silver and bronze, unless so many are level that it means nothing. */
+export const medalsFor = (
+  players: RankedPlayer[],
+  stat: StatDef | undefined,
+): Map<string, 1 | 2 | 3> => {
+  const podium = players.filter(
+    (p) => p.rank !== null && p.rank <= 3 && !!stat && stat.value(p.row) > 0,
+  );
+  return new Map(
+    stat?.prized && podium.length <= 5
+      ? podium.map((p) => [p.row.playerId, p.rank as 1 | 2 | 3])
+      : [],
+  );
+};
+
+/** How far a sorted column's bar fills its cell: 1 for the best player. */
+export const barLength = (
+  stat: StatDef,
+  row: playerCareerStats,
+  best: number,
+): number => {
+  const value = stat.value(row);
+  if (value <= 0 || best <= 0) return 0;
+  return Math.min(1, stat.lowerIsBetter ? best / value : value / best);
 };

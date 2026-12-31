@@ -1,246 +1,159 @@
-import type { playerCareerStats } from "@/types/playerCareerStats";
-import { fieldingTotal } from "@/utils/playerRanking";
+import {
+  bestAt,
+  Discipline,
+  displayStat,
+  medalsFor,
+  RankedPlayer,
+  StatDef,
+  STATS,
+} from "@/utils/playerRanking";
 
-export type PictureType = "all" | "batting" | "bowling";
+export type PictureType = Discipline | "all";
+
+/** What the page posts back when it couldn't draw the picture. */
+export const PICTURE_FAILED = "picture-failed";
+/** Run in the page to make it draw itself and post the PNG back. */
+export const MAKE_PICTURE = "window.makePicture(); true;";
+
+const TITLES: Record<PictureType, string> = {
+  batting: "Batting stats",
+  bowling: "Bowling stats",
+  fielding: "Fielding stats",
+  all: "Player stats",
+};
+
+const escapeHtml = (text: string) =>
+  text.replace(
+    /[&<>"]/g,
+    (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]!,
+  );
 
 /**
- * The page behind a shared stats picture: it draws the tables, turns itself
- * into a PNG and posts that back to the WebView it runs in.
+ * The page behind a shared stats picture. The share sheet shows it as the
+ * preview, and it turns itself into a PNG when asked to.
  */
 export const playerStatsPictureHtml = ({
   type,
-  batting,
-  bowling,
+  players,
+  sortedBy,
   playersMap,
   playerTeamMap,
   tournamentName,
   isDark,
 }: {
   type: PictureType;
-  batting: playerCareerStats[];
-  bowling: playerCareerStats[];
+  /** In the order to show them. */
+  players: Record<Discipline, RankedPlayer[]>;
+  /** undefined = by name, so no medals. */
+  sortedBy: Record<Discipline, StatDef | undefined>;
   playersMap: Map<string, string>;
   playerTeamMap: Map<string, string>;
   tournamentName: string;
   isDark: boolean;
 }): string => {
-  const generateTableHTML = (
-    stats: playerCareerStats[],
-    tableType: "batting" | "bowling",
-  ) => {
-    if (tableType === "batting") {
-      return `
-        <h2>Batting Records</h2>
-        <table>
-          <tr>
-            <th>Player</th>
-            <th>Team</th>
-            <th>Runs</th>
-            <th>Balls</th>
-            <th>Sixes</th>
-            <th>Fours</th>
-            <th>SR</th>
-            <th>Avg</th>
-            <th>NO</th>
-            <th>Catches</th>
-            <th>Innings</th>
-            <th>Wins</th>
-            <th>Matches</th>
-          </tr>
-          ${stats
-            .slice(0, 50)
-            .map(
-              (player) => `
-            <tr>
-              <td>${playersMap.get(player.playerId) || player.playerId}</td>
-              <td>${playerTeamMap.get(player.playerId) || "-"}</td>
-              <td>${player.runs}</td>
-              <td>${player.ballsFaced}</td>
-              <td>${player.sixes}</td>
-              <td>${player.fours}</td>
-              <td>${player.strikeRate ? player.strikeRate.toFixed(2) : "-"}</td>
-              <td>${player.average ? player.average.toFixed(2) : "-"}</td>
-              <td>${player.notOuts}</td>
-              <td>${fieldingTotal(player)}</td>
-              <td>${player.innings}</td>
-              <td>${isNaN(player.matchesWon) ? "-" : player.matchesWon}</td>
-              <td>${player.matches}</td>
-            </tr>
-          `,
-            )
-            .join("")}
-        </table>
-      `;
-    } else {
-      return `
-        <h2>Bowling Records</h2>
-        <table>
-          <tr>
-            <th>Player</th>
-            <th>Team</th>
-            <th>Overs</th>
-            <th>Runs</th>
-            <th>Wickets</th>
-            <th>Eco</th>
-            <th>Extras</th>
-            <th>6s</th>
-            <th>4s</th>
-            <th>Catches</th>
-            <th>Wins</th>
-            <th>Matches</th>
-          </tr>
-          ${stats
-            .slice(0, 50)
-            .map(
-              (player) => `
-            <tr>
-              <td>${playersMap.get(player.playerId) || player.playerId}</td>
-              <td>${playerTeamMap.get(player.playerId) || "-"}</td>
-              <td>${player.overs}${player.ballsBowled > 0 ? "." + player.ballsBowled : ""}</td>
-              <td>${player.runsConceded}</td>
-              <td>${player.wickets}</td>
-              <td>${player.bowlingEconomy ? player.bowlingEconomy.toFixed(2) : "-"}</td>
-              <td>${player.extras}</td>
-              <td>${player.sixesConceded}</td>
-              <td>${player.foursConceded}</td>
-              <td>${fieldingTotal(player)}</td>
-              <td>${isNaN(player.matchesWon) ? "-" : player.matchesWon}</td>
-              <td>${player.matches}</td>
-            </tr>
-          `,
-            )
-            .join("")}
-        </table>
-      `;
-    }
+  const table = (discipline: Discipline) => {
+    const columns = STATS[discipline];
+    const ranked = players[discipline];
+    const rows = ranked.map((p) => p.row);
+    const best = new Map(
+      columns.map((s) => [s.key, bestAt(rows, discipline, s)]),
+    );
+    const sorted = sortedBy[discipline];
+    const medals = medalsFor(ranked, sorted);
+    return `
+      ${type === "all" ? `<h2>${TITLES[discipline]}</h2>` : ""}
+      <table>
+        <tr>
+          <th></th><th class="left">Player</th><th class="left">Team</th>
+          ${columns.map((s) => `<th>${s.label}</th>`).join("")}
+        </tr>
+        ${ranked
+          .slice(0, 50)
+          .map(({ row, rank }) => {
+            const medal = medals.get(row.playerId);
+            return `<tr>
+              <td class="rank"><span class="${medal ? `medal m${medal}` : ""}">${rank ?? "-"}</span></td>
+              <td class="left name">${escapeHtml(playersMap.get(row.playerId) || row.playerId)}</td>
+              <td class="left team">${escapeHtml(playerTeamMap.get(row.playerId) || "-")}</td>
+              ${columns
+                .map((s) => {
+                  const isBest = best.get(s.key)?.has(row.playerId);
+                  const cell = s.key === sorted?.key ? "sorted" : "";
+                  return `<td class="${cell}"><span class="${isBest ? "best" : ""}">${displayStat(s, row)}</span></td>`;
+                })
+                .join("")}
+            </tr>`;
+          })
+          .join("")}
+      </table>`;
   };
 
-  let tableContent = "";
-  let title = "";
+  const tables =
+    type === "all"
+      ? (["batting", "bowling", "fielding"] as const).map(table).join("")
+      : table(type);
 
-  if (type === "batting") {
-    tableContent = generateTableHTML(batting, "batting");
-    title = "Batting Stats";
-  } else if (type === "bowling") {
-    tableContent = generateTableHTML(bowling, "bowling");
-    title = "Bowling Stats";
-  } else {
-    tableContent = `
-      ${generateTableHTML(batting, "batting")}
-      ${generateTableHTML(bowling, "bowling")}
-    `;
-    title = "Player Stats";
-  }
+  const ink = isDark ? "#ffffff" : "#1f2429";
+  const soft = isDark ? "#b0b6bd" : "#5f666d";
+  const rule = isDark ? "#34383f" : "#e3e7ea";
 
   return `
     <html>
       <head>
         <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <meta name="viewport" content="width=1200">
         <style>
-          body {
-            font-family: Arial, sans-serif;
-            background-color: ${isDark ? "#1a1a1a" : "#e8ebe8"};
-            color: ${isDark ? "#d0d6d0" : "#2d3d2d"};
-          }
-
-          .container {
-            width: 1200px;
-            padding: 20px;
-            background-color: ${isDark ? "#242824" : "#ffffff"};
-            border: 1px solid ${isDark ? "#2d3d2d" : "#c8d6c8"};
-            box-shadow: 0 6px 12px ${isDark ? "rgba(0, 0, 0, 0.7)" : "rgba(45, 61, 45, 0.1)"};
-          }
-
-          h1 {
-            text-align: center;
-            color: ${isDark ? "#8ba88b" : "#3c4f3c"};
-            margin: 24px 0;
-            padding-bottom: 12px;
-            border-bottom: 3px solid ${isDark ? "#5c715c" : "#3c4f3c"};
-          }
-
-          h1 .main-title {
-            display: block;
-            font-size: 36px;
-            font-weight: 800;
-            text-transform: uppercase;
-            letter-spacing: 2px;
-            margin-bottom: 8px;
-          }
-
-          h1 .tournament-name {
-            display: block;
-            font-size: 24px;
-            font-weight: 600;
-            letter-spacing: 1px;
-            color: ${isDark ? "#7a917a" : "#4a5d4a"};
-          }
-
-          h2 {
-            color: ${isDark ? "#8ba88b" : "#3c4f3c"};
-            font-size: 24px;
-            font-weight: 600;
-            margin: 20px 0;
-            padding-left: 12px;
-            border-left: 4px solid ${isDark ? "#5c715c" : "#3c4f3c"};
-          }
-
-          table {
-            width: 100%;
-            border-collapse: collapse;
-            margin-bottom: 20px;
-            border: 1px solid ${isDark ? "#2d3d2d" : "#c8d6c8"};
-          }
-
-          th, td {
-            border: 1px solid ${isDark ? "#3d4d3d" : "#c8d6c8"};
-            padding: 12px;
-            text-align: left;
-          }
-
-          th {
-            background-color: ${isDark ? "#3c4f3c" : "#4a5d4a"};
-            color: #d0d6d0;
-          }
-
-          tr:nth-child(even) {
-            background-color: ${isDark ? "#2a332a" : "#f2f4f2"};
-          }
-
-          tr:hover {
-            background-color: ${isDark ? "#313931" : "#e0e6e0"};
-          }
+          * { box-sizing: border-box; }
+          body { margin: 0; font-family: Roboto, Arial, sans-serif; color: ${ink}; }
+          .container { width: 1200px; background: ${isDark ? "#1e1e1e" : "#ffffff"}; padding-bottom: 28px; }
+          .top { background: #086a8b; color: #ffffff; padding: 32px 36px; }
+          .title { font-size: 46px; font-weight: 800; }
+          .tournament { font-size: 26px; margin-top: 6px; color: #cfe8f1; }
+          h2 { font-size: 30px; margin: 32px 36px 4px; }
+          table { width: 1160px; margin: 14px 20px 0; border-collapse: collapse; font-size: 21px; }
+          th { color: ${soft}; font-size: 18px; padding: 14px 6px; border-bottom: 2px solid ${rule}; }
+          td { text-align: center; height: 54px; padding: 0 6px; border-bottom: 1px solid ${rule}; }
+          .left { text-align: left; }
+          .name { font-weight: 700; font-size: 23px; }
+          .team { color: ${soft}; font-size: 18px; }
+          .rank { width: 56px; color: ${soft}; font-weight: 700; }
+          .medal { display: inline-block; width: 36px; height: 36px; line-height: 36px; border-radius: 18px; color: #3b2a00; }
+          .m1 { background: #f6c445; }
+          .m2 { background: #c9d0d6; }
+          .m3 { background: #dd9a62; }
+          .sorted { background: ${isDark ? "#25363e" : "#e6f2f6"}; font-weight: 800; }
+          .best { display: inline-block; height: 34px; line-height: 34px; padding: 0 10px; border-radius: 17px; background: #f6c445; color: #3b2a00; font-weight: 800; }
         </style>
       </head>
       <body>
         <div class="container">
-          <h1>
-            <span class="main-title">${title}</span>
-            <span class="tournament-name">${tournamentName}</span>
-          </h1>
-
-          ${tableContent}
+          <div class="top">
+            <div class="title">${TITLES[type]}</div>
+            <div class="tournament">${escapeHtml(tournamentName)}</div>
+          </div>
+          ${tables}
         </div>
-        <script src="https://html2canvas.hertzen.com/dist/html2canvas.min.js"></script>
+        <script src="https://html2canvas.hertzen.com/dist/html2canvas.min.js" async></script>
         <script>
-          const content = document.querySelector('.container');
-          const sendImage = () => {
-            html2canvas(content, {
+          const post = (message) => window.ReactNativeWebView.postMessage(message);
+          const fail = () => post("${PICTURE_FAILED}");
+          // The drawing library may still be loading when the button is pressed.
+          window.makePicture = (triesLeft = 40) => {
+            if (!window.html2canvas) {
+              if (triesLeft === 0) return fail();
+              setTimeout(() => window.makePicture(triesLeft - 1), 250);
+              return;
+            }
+            const content = document.querySelector(".container");
+            window.html2canvas(content, {
               scale: 2,
-              useCORS: true,
-              allowTaint: true,
               backgroundColor: null,
               logging: false,
               width: content.offsetWidth,
-              height: content.offsetHeight
-            }).then(canvas => {
-              const imageData = canvas.toDataURL('image/png', 1.0);
-              window.ReactNativeWebView.postMessage(imageData);
-            });
-          };
-          window.onload = () => {
-            setTimeout(sendImage, 500);
+              height: content.offsetHeight,
+            })
+              .then((canvas) => post(canvas.toDataURL("image/png")))
+              .catch(fail);
           };
         </script>
       </body>

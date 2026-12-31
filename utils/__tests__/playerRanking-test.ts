@@ -1,4 +1,11 @@
-import { rankPlayers, STATS, displayStat } from "@/utils/playerRanking";
+import {
+  barLength,
+  bestAt,
+  displayStat,
+  medalsFor,
+  rankPlayers,
+  STATS,
+} from "@/utils/playerRanking";
 import type { playerCareerStats } from "@/types/playerCareerStats";
 
 const player = (playerId: string, over: Partial<playerCareerStats>) =>
@@ -55,5 +62,36 @@ describe("rankPlayers", () => {
     const row = player("old", { runs: 5, ballsFaced: 5, matchesWon: NaN });
     expect(order(rankPlayers([row], "fielding", stat("fielding", "fielding")))).toEqual([["old", null]]);
     expect(displayStat(stat("batting", "matchesWon"), row)).toBe("0");
+  });
+});
+
+describe("the fun touches", () => {
+  const sixes = stat("batting", "sixes");
+  const hitter = (id: string, n: number) =>
+    player(id, { runs: 10, ballsFaced: 10, sixes: n });
+
+  it("gives medals to the top three and marks the best figure", () => {
+    const rows = [hitter("a", 9), hitter("b", 7), hitter("c", 5), hitter("d", 1)];
+    expect([...medalsFor(rankPlayers(rows, "batting", sixes), sixes)]).toEqual([
+      ["a", 1],
+      ["b", 2],
+      ["c", 3],
+    ]);
+    expect([...bestAt(rows, "batting", sixes)]).toEqual(["a"]);
+  });
+
+  it("gives none when everyone is level, at zero, or the stat is no prize", () => {
+    const level = ["a", "b", "c", "d", "e", "f"].map((id) => hitter(id, 2));
+    expect(medalsFor(rankPlayers(level, "batting", sixes), sixes).size).toBe(0);
+    expect(bestAt(level, "batting", sixes).size).toBe(0);
+    expect(bestAt([hitter("a", 0)], "batting", sixes).size).toBe(0);
+    const balls = stat("batting", "ballsFaced");
+    expect(bestAt([hitter("a", 1)], "batting", balls).size).toBe(0);
+  });
+
+  it("fills the bar fully for the best economy, not the highest", () => {
+    const econ = stat("bowling", "bowlingEconomy");
+    expect(barLength(econ, player("a", { bowlingEconomy: 5 }), 5)).toBe(1);
+    expect(barLength(econ, player("b", { bowlingEconomy: 10 }), 5)).toBe(0.5);
   });
 });

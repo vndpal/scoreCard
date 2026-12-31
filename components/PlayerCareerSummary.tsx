@@ -1,16 +1,18 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  FlatList,
+  Animated,
   Modal,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
 import { useRouter } from "expo-router";
 import { MaterialCommunityIcons as Icon } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -47,6 +49,7 @@ const ALL_TOURNAMENTS = { id: "all", name: "All tournaments" };
 type Period = { id: string; name: string };
 
 /** `reversed` = worst first, after a second tap on the same heading. */
+const BY_NAME = "player";
 type Sort = { key: string; reversed: boolean };
 
 const PlayerCareerSummary = () => {
@@ -54,6 +57,7 @@ const PlayerCareerSummary = () => {
   const isDark = currentTheme === "dark";
   const c = useMemo(() => makeAppTheme(isDark), [isDark]);
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
   const router = useRouter();
 
   const [periods, setPeriods] = useState<Period[]>([]);
@@ -124,6 +128,15 @@ const PlayerCareerSummary = () => {
     };
   }, [club.id, currentTournament, attempt]);
 
+  // The headings stay put while the players scroll up, so they live outside
+  // that scroll view and follow the table sideways from here.
+  const scrollX = useRef(new Animated.Value(0)).current;
+  const followSideways = useRef(
+    Animated.event([{ nativeEvent: { contentOffset: { x: scrollX } } }], {
+      useNativeDriver: true,
+    }),
+  ).current;
+
   // The figures: again for every tournament picked.
   const periodId = period?.id;
   useEffect(() => {
@@ -133,6 +146,8 @@ const PlayerCareerSummary = () => {
     (async () => {
       setHasFailed(false);
       setIsLoading(true);
+      // The table is taken down while loading and comes back unscrolled.
+      scrollX.setValue(0);
       try {
         const stats: playerCareerStats[] =
           periodId === ALL_TOURNAMENTS.id
@@ -155,12 +170,18 @@ const PlayerCareerSummary = () => {
     return () => {
       stale = true;
     };
-  }, [periodId, club.id, attempt]);
+  }, [periodId, club.id, attempt, scrollX]);
 
   const sort = sorts[discipline];
   const columns = STATS[discipline];
-  const inOrder = (d: Discipline) => {
+  const inOrder = (d: Discipline): RankedPlayer[] => {
     const { key, reversed } = sorts[d];
+    if (key === BY_NAME) {
+      const byName = [...careerStats]
+        .sort((a, b) => nameOf(a.playerId).localeCompare(nameOf(b.playerId)))
+        .map((row, i) => ({ row, rank: i + 1 }));
+      return reversed ? byName.reverse() : byName;
+    }
     const ranked = rankPlayers(
       careerStats,
       d,
@@ -176,7 +197,9 @@ const PlayerCareerSummary = () => {
 
   const nameOf = (id: string) => playersMap.get(id) || id;
 
-  const sortBy = (key: string) =>
+  const listRef = useRef<ScrollView>(null);
+  const sortBy = (key: string) => {
+    listRef.current?.scrollTo({ y: 0, animated: false });
     setSorts((all) => ({
       ...all,
       [discipline]: {
@@ -184,6 +207,12 @@ const PlayerCareerSummary = () => {
         reversed: all[discipline].key === key && !all[discipline].reversed,
       },
     }));
+  };
+  const pickDiscipline = (next: Discipline) => {
+    scrollX.setValue(0);
+    setDiscipline(next);
+  };
+
   const retry = () => {
     setHasFailed(false);
     setIsLoading(true);
@@ -258,91 +287,183 @@ const PlayerCareerSummary = () => {
     setWebViewContent(null);
   };
 
-  const renderPlayer = ({ item }: { item: RankedPlayer }) => {
-    const { row, rank } = item;
-    const team = playerTeamMap.get(row.playerId);
+  const renderHeading = (
+    key: string,
+    label: string,
+    name: string,
+    style: object,
+  ) => {
+    const active = key === sort.key;
     return (
       <Pressable
-        onPress={() => openProfile(row.playerId)}
-        android_ripple={{ color: c.accentSoft }}
-        style={[styles.row, { borderBottomColor: c.rule }]}
+        key={key}
+        onPress={() => sortBy(key)}
+        style={[styles.heading, style, active && { backgroundColor: c.accentSoft }]}
         accessibilityRole="button"
+        accessibilityLabel={`Sort by ${name}`}
+        accessibilityState={{ selected: active }}
       >
-        <View style={styles.who}>
-          <Text style={[styles.rank, { color: rank === 1 ? c.accent : c.inkSoft }]}>
-            {rank ?? "-"}
-          </Text>
-          <Text style={[styles.name, { color: c.ink }]} numberOfLines={1}>
-            {nameOf(row.playerId)}
-          </Text>
-          {!!team && (
-            <Text style={[styles.team, { color: c.inkSoft }]} numberOfLines={1}>
-              {team}
-            </Text>
-          )}
-        </View>
-        <View style={styles.columns}>
-          {columns.map((s) => {
-            const active = s.key === sort.key;
-            return (
-              <Text
-                key={s.key}
-                style={[
-                  styles.figure,
-                  { flex: s.width, color: active ? c.accent : c.ink },
-                  active && styles.figureActive,
-                ]}
-                numberOfLines={1}
-                maxFontSizeMultiplier={1.1}
-                accessibilityLabel={`${s.name} ${displayStat(s, row)}`}
-              >
-                {displayStat(s, row)}
-              </Text>
-            );
-          })}
-        </View>
+        <Text
+          style={[styles.headingText, { color: active ? c.accent : c.inkSoft }]}
+          numberOfLines={1}
+          maxFontSizeMultiplier={1.2}
+        >
+          {label}
+        </Text>
+        {active && (
+          <Icon
+            name={sort.reversed ? "menu-up" : "menu-down"}
+            size={16}
+            color={c.accent}
+            style={styles.headingArrow}
+          />
+        )}
       </Pressable>
     );
   };
 
-  const renderHeadings = () => (
-    <View
-      style={[
-        styles.headings,
-        { backgroundColor: c.surface, borderBottomColor: c.rule },
-      ]}
-    >
-      {columns.map((s: StatDef) => {
-        const active = s.key === sort.key;
-        return (
-          <Pressable
-            key={s.key}
-            onPress={() => sortBy(s.key)}
-            style={[styles.heading, { flex: s.width }]}
-            accessibilityRole="button"
-            accessibilityLabel={`Sort by ${s.name}`}
-            accessibilityState={{ selected: active }}
-          >
-            <Text
+  const renderTable = () => {
+    const players = inOrder(discipline);
+    const hiddenWidth =
+      columns.reduce((sum, s) => sum + s.width, 0) - (windowWidth - PLAYER_WIDTH);
+    return (
+      <View style={styles.body}>
+        <View
+          style={[
+            styles.headings,
+            { backgroundColor: c.btn, borderBottomColor: c.rule },
+          ]}
+        >
+          {renderHeading(BY_NAME, "Player", "player name", styles.playerHeading)}
+          <View style={styles.headingsClip}>
+            <Animated.View
               style={[
-                styles.headingText,
-                { color: active ? c.accent : c.inkSoft },
+                styles.headingsMoving,
+                { transform: [{ translateX: Animated.multiply(scrollX, -1) }] },
               ]}
-              numberOfLines={1}
-              maxFontSizeMultiplier={1.1}
             >
-              {s.label}
-            </Text>
-            <Icon
-              name={sort.reversed ? "chevron-up" : "chevron-down"}
-              size={14}
-              color={active ? c.accent : "transparent"}
+              {columns.map((s: StatDef) =>
+                renderHeading(s.key, s.label, s.name, { width: s.width }),
+              )}
+            </Animated.View>
+          </View>
+        </View>
+
+        <ScrollView
+          ref={listRef}
+          // Another tab starts from the top left.
+          key={discipline}
+          contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+        >
+          <View style={styles.table}>
+            <View style={[styles.playerColumn, { borderRightColor: c.rule }]}>
+              {players.map(({ row, rank }) => (
+                <Pressable
+                  key={row.playerId}
+                  onPress={() => openProfile(row.playerId)}
+                  android_ripple={{ color: c.accentSoft }}
+                  style={[styles.playerCell, { borderBottomColor: c.rule }]}
+                  accessibilityRole="button"
+                >
+                  <Text
+                    style={[styles.rank, { color: c.inkSoft }]}
+                    maxFontSizeMultiplier={1.2}
+                  >
+                    {rank ?? "-"}
+                  </Text>
+                  <View style={styles.who}>
+                    <Text
+                      style={[styles.name, { color: c.ink }]}
+                      numberOfLines={2}
+                      maxFontSizeMultiplier={1.2}
+                    >
+                      {nameOf(row.playerId)}
+                    </Text>
+                    <Text
+                      style={[styles.team, { color: c.inkSoft }]}
+                      numberOfLines={1}
+                      maxFontSizeMultiplier={1.2}
+                    >
+                      {playerTeamMap.get(row.playerId) ?? "-"}
+                    </Text>
+                  </View>
+                </Pressable>
+              ))}
+            </View>
+
+            <Animated.ScrollView
+              horizontal
+              bounces={false}
+              overScrollMode="never"
+              showsHorizontalScrollIndicator={false}
+              onScroll={followSideways}
+              scrollEventThrottle={16}
+            >
+              <View>
+                {players.map(({ row }) => (
+                  <View
+                    key={row.playerId}
+                    style={[styles.figures, { borderBottomColor: c.rule }]}
+                  >
+                    {columns.map((s) => {
+                      const active = s.key === sort.key;
+                      return (
+                        <View
+                          key={s.key}
+                          style={[
+                            styles.figureCell,
+                            { width: s.width },
+                            active && { backgroundColor: c.accentSoft },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.figure,
+                              { color: c.ink },
+                              active && styles.figureActive,
+                            ]}
+                            numberOfLines={1}
+                            maxFontSizeMultiplier={1.2}
+                            accessibilityLabel={`${s.name} ${displayStat(s, row)}`}
+                          >
+                            {displayStat(s, row)}
+                          </Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+                ))}
+              </View>
+            </Animated.ScrollView>
+          </View>
+        </ScrollView>
+
+        {/* A shadow on the right for as long as there are more columns. */}
+        {hiddenWidth > 0 && (
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.moreShadow,
+              {
+                opacity: scrollX.interpolate({
+                  inputRange: [hiddenWidth - 20, hiddenWidth],
+                  outputRange: [1, 0],
+                  extrapolate: "clamp",
+                }),
+              },
+            ]}
+          >
+            <LinearGradient
+              colors={["transparent", isDark ? "rgba(0,0,0,0.6)" : "rgba(0,0,0,0.14)"]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
+              style={styles.body}
             />
-          </Pressable>
-        );
-      })}
-    </View>
-  );
+          </Animated.View>
+        )}
+      </View>
+    );
+  };
 
   const renderBody = () => {
     if (isLoading) {
@@ -372,19 +493,7 @@ const PlayerCareerSummary = () => {
         </View>
       );
     }
-    return (
-      <>
-        {renderHeadings()}
-        <FlatList
-          // A new list starts at the top, whatever the last one was scrolled to.
-          key={`${periodId}-${discipline}-${sort.key}-${sort.reversed}`}
-          data={inOrder(discipline)}
-          keyExtractor={(item) => item.row.playerId}
-          renderItem={renderPlayer}
-          contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
-        />
-      </>
-    );
+    return renderTable();
   };
 
   return (
@@ -423,7 +532,7 @@ const PlayerCareerSummary = () => {
           return (
             <Pressable
               key={key}
-              onPress={() => setDiscipline(key)}
+              onPress={() => pickDiscipline(key)}
               style={[styles.tab, active && { backgroundColor: c.accentFill }]}
               accessibilityRole="tab"
               accessibilityState={{ selected: active }}
@@ -553,6 +662,11 @@ const Sheet = ({
   );
 };
 
+// Both halves of the table are drawn separately, so their rows line up only
+// because every row has the same height.
+const ROW_HEIGHT = 64;
+const PLAYER_WIDTH = 164;
+
 const styles = StyleSheet.create({
   container: { flex: 1 },
   topBar: {
@@ -598,38 +712,57 @@ const styles = StyleSheet.create({
 
   headings: {
     flexDirection: "row",
-    paddingHorizontal: 12,
-    marginTop: 8,
-    borderBottomWidth: 1,
-  },
-  heading: {
-    minHeight: 44,
-    alignItems: "flex-end",
-    justifyContent: "flex-end",
-    paddingBottom: 2,
-  },
-  headingText: { fontSize: 12, fontWeight: "600" },
-  row: {
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    marginTop: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  who: { flexDirection: "row", alignItems: "baseline", gap: 6 },
+  headingsClip: { flex: 1, overflow: "hidden" },
+  headingsMoving: { flexDirection: "row" },
+  heading: { height: 44, alignItems: "center", justifyContent: "center" },
+  playerHeading: {
+    width: PLAYER_WIDTH,
+    alignItems: "flex-start",
+    paddingLeft: 16,
+  },
+  headingText: { fontSize: 13, fontWeight: "700" },
+  headingArrow: { position: "absolute", bottom: 0 },
+
+  moreShadow: {
+    position: "absolute",
+    top: 12,
+    bottom: 0,
+    right: 0,
+    width: 18,
+  },
+
+  table: { flexDirection: "row" },
+  playerColumn: {
+    width: PLAYER_WIDTH,
+    borderRightWidth: StyleSheet.hairlineWidth,
+  },
+  playerCell: {
+    height: ROW_HEIGHT,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingLeft: 16,
+    paddingRight: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
   rank: {
-    minWidth: 18,
+    width: 26,
     fontSize: 13,
-    fontWeight: "700",
+    fontWeight: "600",
     fontVariant: ["tabular-nums"],
   },
-  name: { fontSize: 15, fontWeight: "700", flexShrink: 1 },
-  team: { fontSize: 12 },
-  columns: { flexDirection: "row", marginTop: 6 },
-  figure: {
-    fontSize: 13,
-    fontWeight: "500",
-    fontVariant: ["tabular-nums"],
-    textAlign: "right",
+  who: { flex: 1 },
+  name: { fontSize: 15, lineHeight: 18, fontWeight: "700" },
+  team: { fontSize: 12, marginTop: 1 },
+  figures: {
+    height: ROW_HEIGHT,
+    flexDirection: "row",
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
+  figureCell: { alignItems: "center", justifyContent: "center" },
+  figure: { fontSize: 16, fontVariant: ["tabular-nums"] },
   figureActive: { fontWeight: "800" },
 
   message: { alignItems: "center", paddingVertical: 64, gap: 16 },

@@ -8,7 +8,7 @@ export type StatDef = {
   label: string;
   /** What the heading stands for, read out by screen readers. */
   name: string;
-  /** Share of the row's width; every column has to fit a phone. */
+  /** Column width in dp. */
   width: number;
   value: (row: playerCareerStats) => number;
   format?: (row: playerCareerStats) => string;
@@ -50,22 +50,22 @@ const FIELDING: StatDef = {
   key: "fielding",
   label: "Ct",
   name: "Catches, run outs and stumpings",
-  width: 27,
+  width: 50,
   value: fieldingTotal,
 };
-const WINS = count("matchesWon", "W", "Wins", 28);
-const MATCHES = count("matches", "M", "Matches", 28);
+const WINS = count("matchesWon", "W", "Wins", 50);
+const MATCHES = count("matches", "M", "Matches", 50);
 
 /** Every stat, in column order. The first one is the default ranking. */
 export const STATS: Record<Discipline, StatDef[]> = {
   batting: [
-    count("runs", "Runs", "Runs", 39),
-    count("ballsFaced", "Balls", "Balls faced", 37),
+    count("runs", "Runs", "Runs", 62),
+    count("ballsFaced", "Balls", "Balls faced", 62),
     {
       key: "strikeRate",
       label: "SR",
       name: "Strike rate",
-      width: 47,
+      width: 66,
       value: (row) => num(row.strikeRate),
       format: (row) => formatRate(row.strikeRate, 1),
     },
@@ -73,25 +73,25 @@ export const STATS: Record<Discipline, StatDef[]> = {
       key: "average",
       label: "Avg",
       name: "Average",
-      width: 38,
+      width: 60,
       value: (row) => num(row.average),
       format: (row) => formatRate(row.average, 1),
     },
-    count("sixes", "6s", "Sixes", 29),
-    count("fours", "4s", "Fours", 29),
-    count("notOuts", "NO", "Not outs", 27),
-    count("innings", "Inn", "Innings", 30),
+    count("sixes", "6s", "Sixes", 50),
+    count("fours", "4s", "Fours", 50),
+    count("notOuts", "NO", "Not outs", 50),
+    count("innings", "Inn", "Innings", 50),
     FIELDING,
     WINS,
     MATCHES,
   ],
   bowling: [
-    count("wickets", "Wkts", "Wickets", 38),
+    count("wickets", "Wkts", "Wickets", 62),
     {
       key: "overs",
       label: "Overs",
       name: "Overs",
-      width: 42,
+      width: 64,
       value: ballsBowledTotal,
       format: formatOvers,
     },
@@ -99,27 +99,27 @@ export const STATS: Record<Discipline, StatDef[]> = {
       key: "bowlingEconomy",
       label: "Econ",
       name: "Economy",
-      width: 46,
+      width: 66,
       value: (row) => num(row.bowlingEconomy),
       format: (row) =>
         ballsBowledTotal(row) > 0 ? num(row.bowlingEconomy).toFixed(2) : "-",
       lowerIsBetter: true,
     },
-    count("runsConceded", "Runs", "Runs given", 40, true),
-    count("extras", "Ext", "Extras", 31, true),
-    count("sixesConceded", "6s", "Sixes given", 29, true),
-    count("foursConceded", "4s", "Fours given", 29, true),
+    count("runsConceded", "Runs", "Runs given", 62, true),
+    count("extras", "Ext", "Extras", 54, true),
+    count("sixesConceded", "6s", "Sixes given", 50, true),
+    count("foursConceded", "4s", "Fours given", 50, true),
     FIELDING,
     WINS,
     MATCHES,
   ],
   fielding: [
-    { ...FIELDING, label: "Total", name: "All dismissals", width: 22 },
-    count("catches", "Catches", "Catches", 27),
-    count("runOuts", "Run outs", "Run outs", 30),
-    count("stumpings", "Stumpings", "Stumpings", 36),
-    { ...WINS, label: "Wins", width: 20 },
-    { ...MATCHES, label: "Matches", width: 27 },
+    { ...FIELDING, label: "Total", name: "All dismissals", width: 64 },
+    count("catches", "Catches", "Catches", 78),
+    count("runOuts", "Run outs", "Run outs", 82),
+    count("stumpings", "Stumpings", "Stumpings", 92),
+    { ...WINS, label: "Wins", width: 62 },
+    { ...MATCHES, label: "Matches", width: 80 },
   ],
 };
 

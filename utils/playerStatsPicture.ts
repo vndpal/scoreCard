@@ -120,7 +120,7 @@ export const playerStatsPictureHtml = ({
               ${columns
                 .map((s) => {
                   const isBest = best.get(s.key)?.has(row.playerId);
-                  return `<td${isBest ? ' class="best"' : ""}>${displayStat(s, row)}${isBest ? ' <span class="star">★</span>' : ""}</td>`;
+                  return `<td${isBest ? ' class="best"' : ""}>${displayStat(s, row)}</td>`;
                 })
                 .join("")}
             </tr>`,
@@ -211,13 +211,8 @@ export const playerStatsPictureHtml = ({
           }
 
           td.best {
-            font-weight: 700;
-            white-space: nowrap;
-          }
-
-          .star {
-            color: ${isDark ? "#d9b45a" : "#b98a1e"};
-            font-size: 13px;
+            color: ${isDark ? "#7fd69a" : "#1f7a3d"};
+            font-weight: 800;
           }
         </style>
       </head>

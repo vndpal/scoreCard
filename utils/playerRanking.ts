@@ -14,7 +14,7 @@ export type StatDef = {
   format?: (row: playerCareerStats) => string;
   /** The lower number is listed first (economy, runs given). */
   lowerIsBetter?: boolean;
-  /** Worth celebrating: gets medals, and its best figure is marked in gold. */
+  /** Worth celebrating: sorting by it hands out medals. */
   prized?: boolean;
 };
 
@@ -206,22 +206,29 @@ export const rankPlayers = (
   return players;
 };
 
-/** More holders than this and "the best" is no longer special. */
-const MAX_HOLDERS = 3;
-
-/** Who holds the best figure for a stat; nobody when it is shared too widely. */
+/**
+ * Who holds the best figure in a column: the most, or the fewest where low is
+ * good. Everyone level on it counts, but when that is most of the players it
+ * says nothing, so then nobody does.
+ */
 export const bestAt = (
   rows: playerCareerStats[],
   discipline: Discipline,
   stat: StatDef,
 ): Set<string> => {
-  if (!stat.prized) return new Set();
-  const holders = rankPlayers(rows, discipline, stat).filter(
-    (p) => p.rank === 1 && (stat.lowerIsBetter || stat.value(p.row) > 0),
-  );
-  return new Set(
-    holders.length <= MAX_HOLDERS ? holders.map((p) => p.row.playerId) : [],
-  );
+  // Someone who never bowled hasn't given away the fewest runs. For the rest
+  // everyone counts: a player who never batted can still have most catches.
+  const pool = stat.lowerIsBetter
+    ? rows.filter((row) => tookPart(row, discipline))
+    : rows.filter((row) => stat.value(row) > 0);
+  if (pool.length === 0) return new Set();
+
+  const values = pool.map(stat.value);
+  const best = stat.lowerIsBetter ? Math.min(...values) : Math.max(...values);
+  const shown = displayStat(stat, pool[values.indexOf(best)]);
+  const holders = pool.filter((row) => displayStat(stat, row) === shown);
+  const tooMany = holders.length > 1 && holders.length > pool.length / 2;
+  return new Set(tooMany ? [] : holders.map((row) => row.playerId));
 };
 
 /** Gold, silver and bronze, unless so many are level that it means nothing. */

@@ -8,6 +8,7 @@ import {
   STATS,
 } from "@/utils/playerRanking";
 
+/** "all" is batting and bowling together, without fielding. */
 export type PictureType = Discipline | "all";
 
 /** What the page posts back when it couldn't draw the picture. */
@@ -90,7 +91,7 @@ export const playerStatsPictureHtml = ({
 
   const tables =
     type === "all"
-      ? (["batting", "bowling", "fielding"] as const).map(table).join("")
+      ? (["batting", "bowling"] as const).map(table).join("")
       : table(type);
 
   const ink = isDark ? "#ffffff" : "#1f2429";

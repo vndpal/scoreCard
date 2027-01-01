@@ -16,7 +16,7 @@ export type PlayerForm = {
 
 export type FormMap = Record<string, PlayerForm>;
 
-export type PlayerType = "BOWL" | "BAT" | "ALL";
+type PlayerType = "BOWL" | "BAT" | "ALL";
 const TYPE_ORDER: PlayerType[] = ["BOWL", "BAT", "ALL"];
 
 const FORM_MATCHES = 100;
@@ -189,8 +189,13 @@ const rankedGroups = (
     ),
   );
 
-/** A player's worth by place in their group: 1 for the best, over 0.5 for the last. */
-const placeStrength = (place: number, size: number) => 1 - place / (2 * size);
+/**
+ * A player's worth by place in their group, from about 1 for the best to about
+ * 0.5 for the last. Every group averages 0.75, whatever its size, so no type
+ * counts for more than another and only the place within it matters.
+ */
+const placeStrength = (place: number, size: number) =>
+  0.75 + (size - 1 - 2 * place) / (4 * size);
 
 /** How many splits to try for each tap of Balance. */
 const TRIES = 2000;
@@ -296,46 +301,30 @@ export const balanceTeams = (
   return { team1, team2 };
 };
 
-export type TeamComparison = {
-  /** Team 1's share of everyone's strength, 0 to 1. */
-  share: number;
-  /** The same within each type. share is null when neither team has any. */
-  types: {
-    type: PlayerType;
-    count1: number;
-    count2: number;
-    share: number | null;
-  }[];
-};
-
-/** How two teams compare, for the balance section, by the same rankings. */
-export const compareTeams = (
+/**
+ * Team 1's share of the strength on the balance bar, 0 to 1. Each player counts
+ * by their place among both teams' players of their own type, and a team's
+ * strength is what its players add up to. Two equally good teams are level, and
+ * an extra player shows as a small lead.
+ */
+export const teamShare = (
   team1Players: player[],
   team2Players: player[],
   form: FormMap,
   nowSeconds: number,
-): TeamComparison => {
+): number => {
   const all = [...team1Players, ...team2Players];
+  if (all.length === 0) return 0.5;
   const inTeam1 = new Set(team1Players.map((p) => p.id));
-  const groups = rankedGroups(all, form, decideTypes(all, form, nowSeconds));
-  const sums = [0, 0];
-  const types = groups.map((group, g) => {
-    const own = [0, 0];
+  const types = decideTypes(all, form, nowSeconds);
+  let team1 = 0;
+  let total = 0;
+  for (const group of rankedGroups(all, form, types)) {
     group.forEach((p, place) => {
-      own[inTeam1.has(p.id) ? 0 : 1] += placeStrength(place, group.length);
+      const strength = placeStrength(place, group.length);
+      total += strength;
+      if (inTeam1.has(p.id)) team1 += strength;
     });
-    sums[0] += own[0];
-    sums[1] += own[1];
-    const count1 = group.filter((p) => inTeam1.has(p.id)).length;
-    return {
-      type: TYPE_ORDER[g],
-      count1,
-      count2: group.length - count1,
-      share: group.length ? own[0] / (own[0] + own[1]) : null,
-    };
-  });
-  return {
-    share: all.length ? sums[0] / (sums[0] + sums[1]) : 0.5,
-    types,
-  };
+  }
+  return team1 / total;
 };

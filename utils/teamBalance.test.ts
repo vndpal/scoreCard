@@ -5,8 +5,8 @@ import {
   PlayerForm,
   balanceTeams,
   buildForm,
-  compareTeams,
   decideTypes,
+  teamShare,
 } from "./teamBalance";
 
 const NOW = 1_800_000_000;
@@ -142,7 +142,7 @@ describe("balanceTeams", () => {
       D: f(null, 9, { wickets: 4 }),
     };
     const share = (t1: string[], t2: string[]) =>
-      compareTeams(t1.map((x) => p(x)), t2.map((x) => p(x)), form, NOW).share;
+      teamShare(t1.map((x) => p(x)), t2.map((x) => p(x)), form, NOW);
     expect(share(["B", "D"], ["A", "C"])).toBeCloseTo(0.5);
     expect(share(["B", "C"], ["A", "D"])).toBeGreaterThan(0.5);
   });
@@ -173,7 +173,7 @@ describe("balanceTeams", () => {
           expect(x.role).toBe(types[x.id].role);
         }
         if (n % 2 === 0) {
-          const { share } = compareTeams(next.team1, next.team2, form, NOW);
+          const share = teamShare(next.team1, next.team2, form, NOW);
           expect(Math.abs(share - 0.5)).toBeLessThan(0.06);
         }
         now = next;
@@ -182,28 +182,59 @@ describe("balanceTeams", () => {
   });
 });
 
-describe("compareTeams", () => {
-  const form: FormMap = {
-    a: f(400, null),
-    b: f(300, null),
-    c: f(200, null),
-    d: f(100, null),
-    e: f(null, 8),
-  };
+describe("teamShare", () => {
+  // Batters and bowlers, best first: bat0, bat1... and bowl0, bowl1...
+  const form: FormMap = Object.fromEntries(
+    Array.from({ length: 8 }, (_, i) => [
+      [`bat${i}`, f(400 - i * 20, null)],
+      [`bowl${i}`, f(null, 8 + i)],
+    ]).flat(),
+  );
+  const share = (t1: string, t2: string) =>
+    teamShare(
+      t1.split(" ").map((id) => p(id)),
+      t2.split(" ").map((id) => p(id)),
+      form,
+      NOW,
+    );
 
-  it("compares each type on its own", () => {
-    const even = compareTeams([p("a"), p("d")], [p("b"), p("c"), p("e")], form, NOW);
-    expect(even.types.map((t) => [t.type, t.count1, t.count2])).toEqual([
-      ["BOWL", 0, 1],
-      ["BAT", 2, 2],
-      ["ALL", 0, 0],
-    ]);
-    expect(even.types.map((t) => t.share)).toEqual([0, 0.5, null]);
-    const lopsided = compareTeams([p("a"), p("b")], [p("c"), p("d")], form, NOW);
-    expect(lopsided.types[1].share).toBeGreaterThan(0.55);
+  it("is level when each type is evenly shared", () => {
+    expect(share("bat0 bat3 bowl1 bowl2", "bat1 bat2 bowl0 bowl3")).toBeCloseTo(0.5);
+  });
+
+  it("leans to the team with the better players of a type", () => {
+    expect(share("bat0 bat1 bowl0 bowl3", "bat2 bat3 bowl1 bowl2")).toBeCloseTo(0.542, 3);
+  });
+
+  it("leans to 4 bowlers against 2, the batters being even", () => {
+    const result = share("bat0 bat3 bowl0 bowl5", "bat1 bat2 bowl1 bowl2 bowl3 bowl4");
+    expect(result).toBeCloseTo(4 / 10);
+  });
+
+  it("gives an extra player no more than one player's worth", () => {
+    // 1st, 3rd and 5th against 2nd and 4th: as good on average, one more.
+    expect(share("bat0 bat2 bat4", "bat1 bat3")).toBeCloseTo(3 / 5);
+    expect(
+      share("bat0 bat2 bat4 bowl0 bowl3 bowl4 bowl7", "bat1 bat3 bowl1 bowl2 bowl5 bowl6"),
+    ).toBeCloseTo(7 / 13);
+  });
+
+  it("counts a type with one player the same as any other", () => {
+    expect(share("bat0 bat3 bowl0", "bat1 bat2 bat4")).toBeCloseTo(0.5, 1);
+    expect(share("bowl0", "bat0")).toBeCloseTo(0.5);
+  });
+
+  it("drops whenever a player leaves for the other side", () => {
+    const ids1 = ["bat0", "bat5", "bowl2", "bowl7"];
+    const ids2 = ["bat1", "bowl0", "bowl3"];
+    const before = share(ids1.join(" "), ids2.join(" "));
+    for (const id of ids1) {
+      const rest = ids1.filter((x) => x !== id).join(" ");
+      expect(share(rest, [...ids2, id].join(" "))).toBeLessThan(before);
+    }
   });
 
   it("copes with empty teams", () => {
-    expect(compareTeams([], [], {}, NOW).share).toBe(0.5);
+    expect(teamShare([], [], {}, NOW)).toBe(0.5);
   });
 });

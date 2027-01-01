@@ -33,7 +33,6 @@ import { ROLE_META, getPlayerRole } from "@/constants/playerRoles";
 import {
   FormMap,
   balanceTeams,
-  buildForm,
   teamShare,
 } from "@/utils/teamBalance";
 import {
@@ -41,7 +40,12 @@ import {
   isExtraPlayer,
   markCommonPlayer,
 } from "@/utils/commonPlayer";
-import { loadClubMatchHistory } from "@/utils/clubMatchHistory";
+import {
+  buildForm,
+  loadPlayersTournaments,
+  loadRecentTournaments,
+  RecentTournaments,
+} from "@/utils/tournamentForm";
 import { team } from "@/types/team";
 import teams from "@/interfaces/teams";
 import { playerStats } from "@/types/playerStats";
@@ -87,8 +91,6 @@ const PALETTE = {
   ctaInk: "#1A2421",
 };
 
-const nowSeconds = () => Math.floor(Date.now() / 1000);
-
 /** Who was saved as the common player of these two teams. */
 const savedCommonId = (
   mappings: TeamPlayerMapping[],
@@ -107,7 +109,7 @@ interface TeamBalanceBarProps {
   team2Players: player[];
   team1Color: string;
   team2Color: string;
-  /** null until the past matches have loaded. */
+  /** null until the tournament stats have loaded. */
   form: FormMap | null;
 }
 
@@ -121,8 +123,7 @@ const TeamBalanceBar: React.FC<TeamBalanceBarProps> = ({
   form,
 }) => {
   const share1 = useMemo(
-    () =>
-      form ? teamShare(team1Players, team2Players, form, nowSeconds()) : 0.5,
+    () => (form ? teamShare(team1Players, team2Players, form) : 0.5),
     [team1Players, team2Players, form],
   );
   const pct1 = form ? `${Math.round(share1 * 100)}%` : "–";
@@ -590,6 +591,7 @@ const TeamLineUp: React.FC = () => {
   const [pickerFor, setPickerFor] = useState<TeamSlot | null>(null);
   const [teamSelectionVisible, setTeamSelectionVisible] = useState(false);
   const [loader, setLoader] = useState(false);
+  const [teamsLoaded, setTeamsLoaded] = useState(false);
   const [isShuffling, setIsShuffling] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -668,34 +670,47 @@ const TeamLineUp: React.FC = () => {
     });
   };
 
-  // Past matches, for Balance and its bar. Loaded apart from the rest so that
-  // the screen doesn't wait for them.
+  // Tournament stats, for Balance and its bar. Loaded once the teams are on
+  // the screen, so that the teams don't wait for them.
+  const teamIds = [...team1Players, ...team2Players]
+    .map((p) => p.id)
+    .sort()
+    .join();
+  const tournaments = useRef<RecentTournaments | null>(null);
   const formRequest = useRef(0);
   const loadForm = async () => {
     const request = ++formRequest.current;
     setFormLoading(true);
     let next: FormMap | null = null;
     try {
-      next = buildForm(await loadClubMatchHistory(club.id));
+      tournaments.current ??= await loadRecentTournaments(club.id);
+      const ids = teamIds ? teamIds.split(",") : [];
+      await loadPlayersTournaments(tournaments.current, ids);
+      next = buildForm(tournaments.current);
     } catch (e) {
-      console.log("couldn't load past matches", e);
+      console.log("couldn't load tournament stats", e);
     }
     if (request !== formRequest.current) return;
     setForm(next);
     setFormLoading(false);
-    if (!next) showToast("Couldn't load past matches");
+    if (!next) showToast("Couldn't load player stats");
   };
   useEffect(() => {
+    tournaments.current = null;
+  }, [club.id]);
+  useEffect(() => {
+    if (!teamsLoaded) return;
     loadForm();
     return () => {
       formRequest.current++;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [club.id]);
+  }, [club.id, teamsLoaded, teamIds]);
 
   useEffect(() => {
     (async () => {
       setLoader(true);
+      setTeamsLoaded(false);
       try {
         const teamPlayersMapping = await TeamPlayerMapping.getAllFromClub(
           club.id,
@@ -817,6 +832,7 @@ const TeamLineUp: React.FC = () => {
         }
       } finally {
         setLoader(false);
+        setTeamsLoaded(true);
       }
     })();
   }, [club.id]);
@@ -1121,7 +1137,7 @@ const TeamLineUp: React.FC = () => {
     }
     if (!form) {
       Alert.alert(
-        "Couldn't load past matches",
+        "Couldn't load player stats",
         "Balance needs them to compare players, so the teams were not changed. Check your connection and try again.",
         [
           { text: "Cancel", style: "cancel" },
@@ -1134,7 +1150,6 @@ const TeamLineUp: React.FC = () => {
       team1Players,
       team2Players,
       form,
-      nowSeconds(),
       Math.random,
       commonId, // so that New match can move them to either team
     );

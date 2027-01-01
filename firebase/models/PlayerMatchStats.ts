@@ -43,38 +43,6 @@ export class PlayerMatchStats implements playerMatchStats {
     return res;
   }
 
-  static async getAllFromClub(
-    clubId: string
-  ): Promise<{ stats: playerMatchStats[]; fromCache: boolean }> {
-    const { rows, fromCache } =
-      await firestoreService.queryWithSource<playerMatchStats>(
-        COLLECTION_NAME,
-        [{ field: "clubId", operator: "==", value: clubId }]
-      );
-    return { stats: rows, fromCache };
-  }
-
-  static async getAllFromClubCache(
-    clubId: string
-  ): Promise<playerMatchStats[]> {
-    return firestoreService.getFromCache<playerMatchStats>(COLLECTION_NAME, {
-      field: "clubId",
-      operator: "==",
-      value: clubId,
-    });
-  }
-
-  /** At most 30 ids, Firestore's limit for one query. */
-  static async getByMatchIds(
-    clubId: string,
-    matchIds: string[]
-  ): Promise<playerMatchStats[]> {
-    return firestoreService.query<playerMatchStats>(COLLECTION_NAME, [
-      { field: "clubId", operator: "==", value: clubId },
-      { field: "matchId", operator: "in", value: matchIds },
-    ]);
-  }
-
   static async getAllByPlayerId(
     playerId: string,
     tournamentId: string

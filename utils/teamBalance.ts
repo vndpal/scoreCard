@@ -1,8 +1,7 @@
 import { getPlayerRole } from "@/constants/playerRoles";
 import { player, PlayerRole } from "@/types/player";
-import type { playerMatchStats } from "@/types/playerMatchStats";
 
-/** A player's totals over their own last matches. */
+/** A player's totals over their own last tournaments. */
 export type PlayerForm = {
   matches: number;
   runs: number;
@@ -10,8 +9,8 @@ export type PlayerForm = {
   wickets: number;
   ballsBowled: number;
   runsConceded: number;
-  /** When they last played, in seconds. */
-  lastPlayed: number;
+  /** Played in one of the club's latest tournaments. */
+  regular: boolean;
 };
 
 export type FormMap = Record<string, PlayerForm>;
@@ -19,55 +18,12 @@ export type FormMap = Record<string, PlayerForm>;
 type PlayerType = "BOWL" | "BAT" | "ALL";
 const TYPE_ORDER: PlayerType[] = ["BOWL", "BAT", "ALL"];
 
-const FORM_MATCHES = 100;
 /** Under this many balls, a strike rate or economy says too little. */
 const MIN_BALLS = 30;
-/** Types are decided against the club's regulars: played in this many days. */
-const REGULAR_DAYS = 90;
 /** In the top half of both lists makes an all-rounder. */
 const ALL_ROUNDER_CUT = 0.5;
 /** Strike rate or economy counts for this much, runs or wickets for the rest. */
 const RATE_WEIGHT = 0.6;
-
-const num = (v: unknown) =>
-  typeof v === "number" && Number.isFinite(v) ? v : 0;
-
-/** Each player's totals over the last 100 matches they were picked for. */
-export const buildForm = (
-  history: Pick<playerMatchStats, "playerMatchStats" | "timestamp">[],
-): FormMap => {
-  const form: FormMap = {};
-  const newestFirst = [...history].sort(
-    (a, b) => num(b.timestamp) - num(a.timestamp),
-  );
-  for (const match of newestFirst) {
-    const lines = match.playerMatchStats ?? [];
-    const wasPlayed = lines.some(
-      (l) => num(l.ballsFaced) + num(l.overs) + num(l.ballsBowled) > 0,
-    );
-    if (!wasPlayed) continue;
-    for (const line of lines) {
-      const f = (form[line.playerId] ??= {
-        matches: 0,
-        runs: 0,
-        ballsFaced: 0,
-        wickets: 0,
-        ballsBowled: 0,
-        runsConceded: 0,
-        lastPlayed: num(match.timestamp),
-      });
-      if (f.matches >= FORM_MATCHES) continue;
-      f.matches += 1;
-      f.runs += num(line.runs);
-      f.ballsFaced += num(line.ballsFaced);
-      f.wickets += num(line.wickets);
-      // `ballsBowled` holds only the balls of an unfinished over.
-      f.ballsBowled += num(line.overs) * 6 + num(line.ballsBowled);
-      f.runsConceded += num(line.runsConceded);
-    }
-  }
-  return form;
-};
 
 const strikeRate = (f?: PlayerForm) =>
   f && f.ballsFaced >= MIN_BALLS ? (f.runs / f.ballsFaced) * 100 : null;
@@ -103,13 +59,11 @@ type Decided = { type: PlayerType; role: PlayerRole };
 export const decideTypes = (
   players: player[],
   form: FormMap,
-  nowSeconds: number,
 ): Record<string, Decided> => {
-  const since = nowSeconds - REGULAR_DAYS * 24 * 60 * 60;
   const pool = [
     ...new Set([
       ...players.map((p) => p.id),
-      ...Object.keys(form).filter((id) => form[id].lastPlayed >= since),
+      ...Object.keys(form).filter((id) => form[id].regular),
     ]),
   ];
   const bat = positions(pool, (id) => strikeRate(form[id]));
@@ -242,12 +196,11 @@ export const balanceTeams = (
   team1Players: player[],
   team2Players: player[],
   form: FormMap,
-  nowSeconds: number,
   random: () => number = Math.random,
   inBiggerTeam?: string | null,
 ): { team1: player[]; team2: player[] } => {
   const all = [...team1Players, ...team2Players];
-  const types = decideTypes(all, form, nowSeconds);
+  const types = decideTypes(all, form);
   const groups = rankedGroups(all, form, types).map((group) =>
     group.map((p, place) => ({
       p: { ...p, role: types[p.id].role },
@@ -319,12 +272,11 @@ export const teamShare = (
   team1Players: player[],
   team2Players: player[],
   form: FormMap,
-  nowSeconds: number,
 ): number => {
   const all = [...team1Players, ...team2Players];
   if (all.length === 0) return 0.5;
   const inTeam1 = new Set(team1Players.map((p) => p.id));
-  const types = decideTypes(all, form, nowSeconds);
+  const types = decideTypes(all, form);
   let team1 = 0;
   let total = 0;
   for (const group of rankedGroups(all, form, types)) {

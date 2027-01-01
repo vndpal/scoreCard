@@ -284,15 +284,13 @@ export const CreateMatch = () => {
   });
 
   const { team1: battingTeam, team2: fieldingTeam } = formik.values;
-  const placed =
+  const common =
     !formik.values.quickMatch && battingTeam !== fieldingTeam
       ? placeCommonPlayer(
           teamPlayers.get(battingTeam) ?? [],
           teamPlayers.get(fieldingTeam) ?? []
-        )
+        ).common
       : undefined;
-  const teamName = (initials: string) =>
-    teams.find((t) => t.value === initials)?.label ?? initials;
 
   return (
     <View
@@ -316,11 +314,11 @@ export const CreateMatch = () => {
       >
         {formik.errors.team1}
       </HelperText>
-      {placed?.common && (
+      {common && (
         <HelperText type="info" padding="none">
-          {!placed.isExtra
-            ? `${placed.common.name} is marked common but isn't the one extra player, so they won't change teams.`
-            : `${placed.common.name} is common and will play for ${teamName(battingTeam)}, the team batting first.`}
+          {`${common.name} is common and will play for ${
+            teams.find((t) => t.value === battingTeam)?.label ?? battingTeam
+          }, the team batting first.`}
         </HelperText>
       )}
       <Dropdown

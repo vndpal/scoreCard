@@ -33,8 +33,8 @@ export const markCommonPlayer = (
 
 /**
  * The teams as they start a match: the common player goes to the team batting
- * first. Nobody moves when they aren't the extra player (`isExtra`), which a
- * change outside Team setup can cause.
+ * first. A mark on anyone but the extra player, possible if the teams were
+ * changed outside Team setup, is ignored.
  */
 export const placeCommonPlayer = (
   batting: player[],
@@ -44,12 +44,13 @@ export const placeCommonPlayer = (
   fielding: player[];
   common?: player;
   moved: boolean;
-  isExtra: boolean;
 } => {
   const common = findCommonPlayer(batting, fielding);
-  const isExtra = !!common && isExtraPlayer(common.id, batting, fielding);
-  if (!isExtra || !fielding.some((p) => p.id === common.id)) {
-    return { batting, fielding, common, moved: false, isExtra };
+  if (!common || !isExtraPlayer(common.id, batting, fielding)) {
+    return { batting, fielding, moved: false };
+  }
+  if (!fielding.some((p) => p.id === common.id)) {
+    return { batting, fielding, common, moved: false };
   }
   return {
     batting: markCommonPlayer(
@@ -59,6 +60,5 @@ export const placeCommonPlayer = (
     fielding: markCommonPlayer(without(fielding, common.id), null),
     common,
     moved: true,
-    isExtra,
   };
 };

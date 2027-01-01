@@ -16,7 +16,7 @@ const team = (ids: string, common?: string): player[] =>
 const ids = (players: player[]) => players.map((p) => p.id).join("");
 const place = (batting: player[], fielding: player[]) => {
   const r = placeCommonPlayer(batting, fielding);
-  return [ids(r.batting), ids(r.fielding), r.moved, r.isExtra];
+  return [ids(r.batting), ids(r.fielding), r.moved, !!r.common];
 };
 
 describe("isExtraPlayer", () => {

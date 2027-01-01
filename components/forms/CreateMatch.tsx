@@ -318,8 +318,8 @@ export const CreateMatch = () => {
       </HelperText>
       {placed?.common && (
         <HelperText type="info" padding="none">
-          {placed.stays
-            ? `${placed.common.name} is common but stays with ${teamName(fieldingTeam)}. Moving would leave the teams more than one player apart.`
+          {!placed.isExtra
+            ? `${placed.common.name} is marked common but isn't the one extra player, so they won't change teams.`
             : `${placed.common.name} is common and will play for ${teamName(battingTeam)}, the team batting first.`}
         </HelperText>
       )}

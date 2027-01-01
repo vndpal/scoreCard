@@ -36,6 +36,11 @@ import {
   buildForm,
   teamShare,
 } from "@/utils/teamBalance";
+import {
+  findCommonPlayer,
+  isExtraPlayer,
+  markCommonPlayer,
+} from "@/utils/commonPlayer";
 import { loadClubMatchHistory } from "@/utils/clubMatchHistory";
 import { team } from "@/types/team";
 import teams from "@/interfaces/teams";
@@ -87,16 +92,13 @@ const nowSeconds = () => Math.floor(Date.now() / 1000);
 /** Who was saved as the common player of these two teams. */
 const savedCommonId = (
   mappings: TeamPlayerMapping[],
-  ...teams: (team | undefined)[]
-) =>
-  mappings
-    .filter((m) => teams.some((t) => t?.teamInitials === m.team))
-    .flatMap((m) => m.players ?? [])
-    .find((p) => p.common)?.id ?? null;
-
-/** A team as saved, with only this player labelled common. */
-const withCommon = (players: player[], id: string | null): player[] =>
-  players.map(({ common, ...p }) => (p.id === id ? { ...p, common: true } : p));
+  team1?: team,
+  team2?: team,
+) => {
+  const saved = (t?: team) =>
+    mappings.find((m) => m.team === t?.teamInitials)?.players ?? [];
+  return findCommonPlayer(saved(team1), saved(team2))?.id ?? null;
+};
 
 interface TeamBalanceBarProps {
   team1: team;
@@ -1046,6 +1048,17 @@ const TeamLineUp: React.FC = () => {
   const toggleCommon = (playerId: string) => {
     const name = allPlayers.find((p) => p.id === playerId)?.name || "Player";
     const isCommon = commonId === playerId;
+    if (!isCommon && !isExtraPlayer(playerId, team1Players, team2Players)) {
+      const gap = Math.abs(team1Players.length - team2Players.length);
+      showToast(
+        gap === 0
+          ? "Teams are equal, so no one is extra"
+          : gap === 1
+            ? "Common must be from the bigger team"
+            : "One team must have exactly one extra player",
+      );
+      return;
+    }
     setCommonId(isCommon ? null : playerId);
     setHasUnsavedChanges(true);
     showToast(`${name} is ${isCommon ? "no longer" : "now"} common`);
@@ -1193,15 +1206,30 @@ const TeamLineUp: React.FC = () => {
       return;
     }
 
+    const common = [...team1Players, ...team2Players].find(
+      (p) => p.id === commonId,
+    );
+    if (common && !isExtraPlayer(common.id, team1Players, team2Players)) {
+      Alert.alert(
+        `${common.name} can't be common`,
+        "The common player must be the one extra player, in the team with one more player. Change the teams, or remove the common mark and save again.",
+        [
+          { text: "Change teams", style: "cancel" },
+          { text: "Remove common", onPress: () => toggleCommon(common.id) },
+        ],
+      );
+      return;
+    }
+
     await TeamPlayerMapping.createOrUpdate(
       team1.teamInitials,
       club.id,
-      withCommon(team1Players, commonId),
+      markCommonPlayer(team1Players, commonId),
     );
     await TeamPlayerMapping.createOrUpdate(
       team2.teamInitials,
       club.id,
-      withCommon(team2Players, commonId),
+      markCommonPlayer(team2Players, commonId),
     );
 
     if (currentMatchId !== "") {

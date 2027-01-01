@@ -34,8 +34,14 @@ import {
   FormMap,
   balanceTeams,
   buildForm,
+  decideTypes,
   teamShare,
 } from "@/utils/teamBalance";
+import {
+  findCommonPlayer,
+  markCommonPlayer,
+  withoutPlayer,
+} from "@/utils/commonPlayer";
 import { loadClubMatchHistory } from "@/utils/clubMatchHistory";
 import { team } from "@/types/team";
 import teams from "@/interfaces/teams";
@@ -83,6 +89,14 @@ const PALETTE = {
 };
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+/** The common player saved with these two teams. */
+const savedCommonId = (mappings: TeamPlayerMapping[], ...teams: (team | undefined)[]) =>
+  findCommonPlayer(
+    mappings
+      .filter((m) => teams.some((t) => t?.teamInitials === m.team))
+      .flatMap((m) => m.players ?? []),
+  )?.id ?? null;
 
 interface TeamBalanceBarProps {
   team1: team;
@@ -167,6 +181,9 @@ interface PlayerRowProps {
   slot: TeamSlot;
   teamColor: string;
   isCaptain: boolean;
+  isCommon: boolean;
+  /** False once the match has started. */
+  canChangeCommon: boolean;
   role: PlayerRole;
   removable: boolean;
   isShuffling: boolean;
@@ -175,6 +192,7 @@ interface PlayerRowProps {
   stats?: { sr: number; eco: number };
   onRemove: () => void;
   onMakeCaptain: () => void;
+  onToggleCommon: () => void;
   onSwap: () => void;
   onSetRole: (r: PlayerRole) => void;
   onDragStart: (playerId: string, slot: TeamSlot) => void;
@@ -187,6 +205,8 @@ const PlayerRow: React.FC<PlayerRowProps> = ({
   slot,
   teamColor,
   isCaptain,
+  isCommon,
+  canChangeCommon,
   role,
   removable,
   isShuffling,
@@ -195,6 +215,7 @@ const PlayerRow: React.FC<PlayerRowProps> = ({
   stats,
   onRemove,
   onMakeCaptain,
+  onToggleCommon,
   onSwap,
   onSetRole,
   onDragStart,
@@ -276,6 +297,11 @@ const PlayerRow: React.FC<PlayerRowProps> = ({
                 <Text style={styles.capChipText}>C</Text>
               </View>
             )}
+            {isCommon && (
+              <View style={styles.commonChip}>
+                <Text style={styles.capChipText}>COMMON</Text>
+              </View>
+            )}
           </View>
           <View style={styles.rowRoleLine}>
             <View style={[styles.roleDot, { backgroundColor: meta.color }]} />
@@ -342,6 +368,16 @@ const PlayerRow: React.FC<PlayerRowProps> = ({
             title="Swap team"
             titleStyle={styles.menuItemText}
           />
+          {canChangeCommon && (
+            <Menu.Item
+              onPress={() => {
+                setMenuOpen(false);
+                onToggleCommon();
+              }}
+              title={isCommon ? "Remove common" : "Make common"}
+              titleStyle={styles.menuItemText}
+            />
+          )}
           <View style={styles.menuDivider} />
           <Text style={styles.menuSection}>SET ROLE</Text>
           <View style={styles.menuRolePillRow}>
@@ -400,6 +436,8 @@ interface TeamColumnProps {
   teamColor: string;
   players: player[];
   captainId: string | null;
+  commonId: string | null;
+  canChangeCommon: boolean;
   activePlayerIds: string[];
   isShuffling: boolean;
   draggingId: string | null;
@@ -409,6 +447,7 @@ interface TeamColumnProps {
   onAddPlayer: () => void;
   onRemove: (playerId: string) => void;
   onMakeCaptain: (playerId: string) => void;
+  onToggleCommon: (playerId: string) => void;
   onSwap: (playerId: string) => void;
   onSetRole: (playerId: string, role: PlayerRole) => void;
   onDragStart: (playerId: string, slot: TeamSlot) => void;
@@ -422,6 +461,8 @@ const TeamColumn: React.FC<TeamColumnProps> = ({
   teamColor,
   players,
   captainId,
+  commonId,
+  canChangeCommon,
   activePlayerIds,
   isShuffling,
   draggingId,
@@ -431,6 +472,7 @@ const TeamColumn: React.FC<TeamColumnProps> = ({
   onAddPlayer,
   onRemove,
   onMakeCaptain,
+  onToggleCommon,
   onSwap,
   onSetRole,
   onDragStart,
@@ -473,7 +515,10 @@ const TeamColumn: React.FC<TeamColumnProps> = ({
       >
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={styles.columnHeaderTag}>
-            {team.teamShortName} · {players.length} PLAYERS
+            {team.teamShortName} ·{" "}
+            {players.some((p) => p.id === commonId)
+              ? `${players.length - 1} + 1 COMMON`
+              : `${players.length} PLAYERS`}
           </Text>
           <Text style={styles.columnHeaderName} numberOfLines={1}>
             {team.teamName}
@@ -507,6 +552,8 @@ const TeamColumn: React.FC<TeamColumnProps> = ({
               slot={slot}
               teamColor={teamColor}
               isCaptain={captainId === p.id}
+              isCommon={commonId === p.id}
+              canChangeCommon={canChangeCommon}
               role={getPlayerRole(p)}
               removable={!activePlayerIds.includes(p.id)}
               isShuffling={isShuffling}
@@ -515,6 +562,7 @@ const TeamColumn: React.FC<TeamColumnProps> = ({
               stats={playerStatsMap[p.id]}
               onRemove={() => onRemove(p.id)}
               onMakeCaptain={() => onMakeCaptain(p.id)}
+              onToggleCommon={() => onToggleCommon(p.id)}
               onSwap={() => onSwap(p.id)}
               onSetRole={(r) => onSetRole(p.id, r)}
               onDragStart={onDragStart}
@@ -563,6 +611,7 @@ const TeamLineUp: React.FC = () => {
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [captains, setCaptains] = useState<Record<string, string>>({});
+  const [markedCommonId, setMarkedCommonId] = useState<string | null>(null);
 
   const team1Color = TEAM_PALETTE.team1;
   const team2Color = TEAM_PALETTE.team2;
@@ -748,6 +797,9 @@ const TeamLineUp: React.FC = () => {
           );
           setTeam1Players(t1Players);
           setTeam2Players(t2Players);
+          setMarkedCommonId(
+            savedCommonId(teamPlayersMapping, localTeam1, localTeam2),
+          );
           setAvailablePlayers(
             playersFromStorage.filter(
               (p) =>
@@ -803,7 +855,7 @@ const TeamLineUp: React.FC = () => {
     );
     return () => backHandler.remove();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasUnsavedChanges, team1, team2, team1Players, team2Players]);
+  }, [hasUnsavedChanges, team1, team2, team1Players, team2Players, markedCommonId, currentMatchId]);
 
   useEffect(() => {
     return () => {
@@ -1002,6 +1054,34 @@ const TeamLineUp: React.FC = () => {
     showToast(`${playerName} is now captain`);
   };
 
+  // Only an extra player can be common, so the mark counts while the total is
+  // odd. Once the match has started they are an ordinary player of their team.
+  const isMarked = (p: player) => p.id === markedCommonId;
+  const commonId =
+    !currentMatchId &&
+    (team1Players.length + team2Players.length) % 2 === 1 &&
+    (team1Players.some(isMarked) || team2Players.some(isMarked))
+      ? markedCommonId
+      : null;
+  const savedMark = currentMatchId ? markedCommonId : commonId;
+
+  const toggleCommon = (playerId: string) => {
+    const name = allPlayers.find((p) => p.id === playerId)?.name || "Player";
+    if (commonId === playerId) {
+      setMarkedCommonId(null);
+      setHasUnsavedChanges(true);
+      showToast(`${name} is no longer common`);
+      return;
+    }
+    if ((team1Players.length + team2Players.length) % 2 === 0) {
+      showToast("Equal players, so no one is extra");
+      return;
+    }
+    setMarkedCommonId(playerId);
+    setHasUnsavedChanges(true);
+    showToast(`${name} will join the team batting first`);
+  };
+
   const setPlayerRole = (playerId: string, role: PlayerRole) => {
     updatePlayerInState(playerId, { role });
     const playerName =
@@ -1068,12 +1148,22 @@ const TeamLineUp: React.FC = () => {
       );
       return;
     }
+    // The common player stays where they are and the others split equally.
     const result = balanceTeams(
-      team1Players,
-      team2Players,
+      withoutPlayer(team1Players, commonId),
+      withoutPlayer(team2Players, commonId),
       form,
       nowSeconds(),
     );
+    const everyone = [...team1Players, ...team2Players];
+    const common = everyone.find((p) => p.id === commonId);
+    if (common) {
+      const { role } = decideTypes(everyone, form, nowSeconds())[common.id];
+      (team1Players.includes(common) ? result.team1 : result.team2).push({
+        ...common,
+        role,
+      });
+    }
     correctTags([...result.team1, ...result.team2]);
     setIsShuffling(true);
     setHasUnsavedChanges(true);
@@ -1117,6 +1207,9 @@ const TeamLineUp: React.FC = () => {
           .includes(p.id),
       ),
     );
+    setMarkedCommonId(
+      savedCommonId(teamPlayersMapping, values.team1, values.team2),
+    );
     setAvailablePlayers(
       playersFromStorage.filter(
         (p) =>
@@ -1134,6 +1227,17 @@ const TeamLineUp: React.FC = () => {
       Alert.alert("Teams should have equal or one player difference");
       return;
     }
+    if (
+      commonId &&
+      withoutPlayer(team1Players, commonId).length !==
+        withoutPlayer(team2Players, commonId).length
+    ) {
+      Alert.alert(
+        "Teams are not equal",
+        "Without the common player, both teams need the same number of players. Tap Balance or move a player.",
+      );
+      return;
+    }
     if (team1Players.length === 0 || team2Players.length === 0) {
       Alert.alert("Add players to the teams before saving");
       return;
@@ -1142,12 +1246,12 @@ const TeamLineUp: React.FC = () => {
     await TeamPlayerMapping.createOrUpdate(
       team1.teamInitials,
       club.id,
-      team1Players,
+      markCommonPlayer(team1Players, savedMark),
     );
     await TeamPlayerMapping.createOrUpdate(
       team2.teamInitials,
       club.id,
-      team2Players,
+      markCommonPlayer(team2Players, savedMark),
     );
 
     if (currentMatchId !== "") {
@@ -1232,6 +1336,16 @@ const TeamLineUp: React.FC = () => {
     [team2Players],
   );
 
+  // The bar leaves the common player out: their team isn't known yet.
+  const barTeam1 = useMemo(
+    () => withoutPlayer(sortedTeam1Players, commonId),
+    [sortedTeam1Players, commonId],
+  );
+  const barTeam2 = useMemo(
+    () => withoutPlayer(sortedTeam2Players, commonId),
+    [sortedTeam2Players, commonId],
+  );
+
   const draggingPlayer = drag
     ? allPlayers.find((p) => p.id === drag.playerId)
     : null;
@@ -1272,8 +1386,8 @@ const TeamLineUp: React.FC = () => {
           <TeamBalanceBar
             team1={team1}
             team2={team2}
-            team1Players={sortedTeam1Players}
-            team2Players={sortedTeam2Players}
+            team1Players={barTeam1}
+            team2Players={barTeam2}
             team1Color={team1Color}
             team2Color={team2Color}
             form={form}
@@ -1289,6 +1403,9 @@ const TeamLineUp: React.FC = () => {
               teamColor={team1Color}
               players={sortedTeam1Players}
               captainId={captains[team1.teamInitials] || null}
+              commonId={commonId}
+              canChangeCommon={!currentMatchId}
+              onToggleCommon={toggleCommon}
               activePlayerIds={activePlayerIds}
               isShuffling={isShuffling}
               draggingId={drag?.playerId || null}
@@ -1312,6 +1429,9 @@ const TeamLineUp: React.FC = () => {
               teamColor={team2Color}
               players={sortedTeam2Players}
               captainId={captains[team2.teamInitials] || null}
+              commonId={commonId}
+              canChangeCommon={!currentMatchId}
+              onToggleCommon={toggleCommon}
               activePlayerIds={activePlayerIds}
               isShuffling={isShuffling}
               draggingId={drag?.playerId || null}
@@ -1713,6 +1833,13 @@ const styles = StyleSheet.create({
     height: 12,
     borderRadius: 3,
     alignItems: "center",
+    justifyContent: "center",
+  },
+  commonChip: {
+    paddingHorizontal: 4,
+    height: 12,
+    borderRadius: 3,
+    backgroundColor: "#5B5BD6",
     justifyContent: "center",
   },
   capChipText: {

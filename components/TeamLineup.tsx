@@ -31,11 +31,12 @@ import Loader from "./Loader";
 import { player, PlayerRole } from "@/types/player";
 import { ROLE_META, getPlayerRole } from "@/constants/playerRoles";
 import {
-  PlayerStrengthStats,
-  computeTeamStrength,
-  computeBalance,
-  balanceTeamsRandom,
+  FormMap,
+  balanceTeams,
+  buildForm,
+  teamShare,
 } from "@/utils/teamBalance";
+import { loadClubMatchHistory } from "@/utils/clubMatchHistory";
 import { team } from "@/types/team";
 import teams from "@/interfaces/teams";
 import { playerStats } from "@/types/playerStats";
@@ -81,6 +82,8 @@ const PALETTE = {
   ctaInk: "#1A2421",
 };
 
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+
 interface TeamBalanceBarProps {
   team1: team;
   team2: team;
@@ -88,7 +91,8 @@ interface TeamBalanceBarProps {
   team2Players: player[];
   team1Color: string;
   team2Color: string;
-  playerStatsMap: Record<string, PlayerStrengthStats>;
+  /** null until the past matches have loaded. */
+  form: FormMap | null;
 }
 
 const TeamBalanceBar: React.FC<TeamBalanceBarProps> = ({
@@ -98,13 +102,15 @@ const TeamBalanceBar: React.FC<TeamBalanceBarProps> = ({
   team2Players,
   team1Color,
   team2Color,
-  playerStatsMap,
+  form,
 }) => {
-  const { share1, pct1, pct2 } = useMemo(() => {
-    const t1 = computeTeamStrength(team1Players, playerStatsMap);
-    const t2 = computeTeamStrength(team2Players, playerStatsMap);
-    return computeBalance(t1, t2);
-  }, [team1Players, team2Players, playerStatsMap]);
+  const share1 = useMemo(
+    () =>
+      form ? teamShare(team1Players, team2Players, form, nowSeconds()) : 0.5,
+    [team1Players, team2Players, form],
+  );
+  const pct1 = form ? `${Math.round(share1 * 100)}%` : "–";
+  const pct2 = form ? `${100 - Math.round(share1 * 100)}%` : "–";
 
   const leftWidthPct = share1 * 100;
   const rightWidthPct = 100 - leftWidthPct;
@@ -135,14 +141,14 @@ const TeamBalanceBar: React.FC<TeamBalanceBarProps> = ({
             {team1.teamShortName}
           </Text>
           <Text style={[styles.balancePct, { color: team1Color }]}>
-            {pct1}%
+            {pct1}
           </Text>
         </View>
         <View
           style={[styles.balanceLabelSide, { justifyContent: "flex-end" }]}
         >
           <Text style={[styles.balancePct, { color: team2Color }]}>
-            {pct2}%
+            {pct2}
           </Text>
           <Text style={styles.balanceTeamName} numberOfLines={1}>
             {team2.teamShortName}
@@ -538,8 +544,10 @@ const TeamLineUp: React.FC = () => {
     playerStats[]
   >([]);
   const [playerStatsMap, setPlayerStatsMap] = useState<
-    Record<string, PlayerStrengthStats>
+    Record<string, { sr: number; eco: number }>
   >({});
+  const [form, setForm] = useState<FormMap | null>(null);
+  const [formLoading, setFormLoading] = useState(true);
   const [pickerFor, setPickerFor] = useState<TeamSlot | null>(null);
   const [teamSelectionVisible, setTeamSelectionVisible] = useState(false);
   const [loader, setLoader] = useState(false);
@@ -620,6 +628,31 @@ const TeamLineUp: React.FC = () => {
     });
   };
 
+  // Past matches, for Balance and its bar. Loaded apart from the rest so that
+  // the screen doesn't wait for them.
+  const formRequest = useRef(0);
+  const loadForm = async () => {
+    const request = ++formRequest.current;
+    setFormLoading(true);
+    let next: FormMap | null = null;
+    try {
+      next = buildForm(await loadClubMatchHistory(club.id));
+    } catch (e) {
+      console.log("couldn't load past matches", e);
+    }
+    if (request !== formRequest.current) return;
+    setForm(next);
+    setFormLoading(false);
+    if (!next) showToast("Couldn't load past matches");
+  };
+  useEffect(() => {
+    loadForm();
+    return () => {
+      formRequest.current++;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [club.id]);
+
   useEffect(() => {
     (async () => {
       setLoader(true);
@@ -637,16 +670,11 @@ const TeamLineUp: React.FC = () => {
 
         try {
           const careerStats = await PlayerCareerStats.getAllFromClub(club.id);
-          const map: Record<string, PlayerStrengthStats> = {};
+          const map: Record<string, { sr: number; eco: number }> = {};
           for (const cs of careerStats || []) {
             map[cs.playerId] = {
               sr: cs.strikeRate ?? 0,
               eco: cs.bowlingEconomy ?? 0,
-              runs: cs.runs ?? 0,
-              wickets: cs.wickets ?? 0,
-              matches: cs.matches ?? 0,
-              ballsFaced: cs.ballsFaced ?? 0,
-              ballsBowled: cs.ballsBowled ?? 0,
             };
           }
           setPlayerStatsMap(map);
@@ -1012,18 +1040,41 @@ const TeamLineUp: React.FC = () => {
     showToast(`Moved ${moving.name} → ${toTeam.teamName}`);
   };
 
+  /** Saves the tag of each player whose stats call for another one. */
+  const correctTags = (players: player[]) => {
+    for (const { id, role } of players) {
+      if (allPlayers.find((p) => p.id === id)?.role === role) continue;
+      updatePlayerInState(id, { role });
+      Player.update(id, { role }).catch(() => {
+        showToast("Couldn't save a tag, try again");
+      });
+    }
+  };
+
   const handleBalanceTeams = () => {
     if (currentMatchId || !team1 || !team2) return;
-    const result = balanceTeamsRandom(
-      team1Players,
-      team2Players,
-      playerStatsMap,
-      activePlayerIds,
-    );
-    if (!result.changed) {
+    if (team1Players.length + team2Players.length < 2) {
       showToast("Not enough players to balance");
       return;
     }
+    if (!form) {
+      Alert.alert(
+        "Couldn't load past matches",
+        "Balance needs them to compare players, so the teams were not changed. Check your connection and try again.",
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "Try again", onPress: loadForm },
+        ],
+      );
+      return;
+    }
+    const result = balanceTeams(
+      team1Players,
+      team2Players,
+      form,
+      nowSeconds(),
+    );
+    correctTags([...result.team1, ...result.team2]);
     setIsShuffling(true);
     setHasUnsavedChanges(true);
     setTimeout(() => {
@@ -1225,7 +1276,7 @@ const TeamLineUp: React.FC = () => {
             team2Players={sortedTeam2Players}
             team1Color={team1Color}
             team2Color={team2Color}
-            playerStatsMap={playerStatsMap}
+            form={form}
           />
         )}
 
@@ -1350,11 +1401,15 @@ const TeamLineUp: React.FC = () => {
               <TouchableOpacity
                 onPress={handleBalanceTeams}
                 disabled={
-                  isShuffling || !!currentMatchId || allPlayers.length === 0
+                  isShuffling ||
+                  formLoading ||
+                  !!currentMatchId ||
+                  allPlayers.length === 0
                 }
                 style={[
                   styles.secondaryButton,
                   (isShuffling ||
+                    formLoading ||
                     !!currentMatchId ||
                     allPlayers.length === 0) &&
                     styles.disabled,
@@ -1365,7 +1420,9 @@ const TeamLineUp: React.FC = () => {
                   size={14}
                   color={PALETTE.ink}
                 />
-                <Text style={styles.secondaryText}>Balance</Text>
+                <Text style={styles.secondaryText}>
+                  {formLoading ? "Loading…" : "Balance"}
+                </Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => setTeamSelectionVisible(true)}

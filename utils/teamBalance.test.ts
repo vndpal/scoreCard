@@ -1,215 +1,188 @@
-import { player } from "../types/player";
+import { player, PlayerRole } from "../types/player";
+import type { playerStats } from "../types/playerStats";
 import {
-  PlayerStrengthStats,
+  FormMap,
+  PlayerForm,
   balanceTeams,
-  balanceTeamsRandom,
-  computeBalance,
-  computeTeamStrength,
+  buildForm,
+  decideTypes,
+  teamShare,
 } from "./teamBalance";
 
-// Deterministic PRNG (mulberry32) so randomized tests are reproducible.
-const seeded = (seed: number): (() => number) => {
-  let t = seed >>> 0;
-  return () => {
-    t += 0x6d2b79f5;
-    let r = Math.imul(t ^ (t >>> 15), 1 | t);
-    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
-    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
-  };
-};
+const NOW = 1_800_000_000;
+const DAY = 24 * 60 * 60;
 
-// Batting-only stats so only the strike-rate/runs terms matter.
-const STRONG: PlayerStrengthStats = {
-  sr: 300,
-  eco: 6,
-  runs: 500,
-  wickets: 20,
+const p = (id: string, role?: PlayerRole): player => ({
+  id,
+  name: id,
+  clubId: "club",
+  role,
+});
+const ids = (players: player[]) => players.map((x) => x.id);
+
+/** 10 matches, 100 balls each way, unless said otherwise. */
+const f = (
+  sr: number | null,
+  eco: number | null,
+  extra: Partial<PlayerForm> = {},
+): PlayerForm => ({
   matches: 10,
-  ballsFaced: 100,
-  ballsBowled: 0,
-};
-const WEAK: PlayerStrengthStats = {
-  sr: 100,
-  eco: 12,
-  runs: 100,
-  wickets: 2,
-  matches: 10,
-  ballsFaced: 100,
-  ballsBowled: 0,
-};
+  runs: sr ?? 0,
+  ballsFaced: sr === null ? 0 : 100,
+  wickets: 5,
+  ballsBowled: eco === null ? 0 : 60,
+  runsConceded: (eco ?? 0) * 10,
+  lastPlayed: NOW - DAY,
+  ...extra,
+});
 
-const p = (id: string): player => ({ id, name: id, clubId: "club" });
-const ids = (players: player[]) => players.map((x) => x.id).sort();
+const line = (playerId: string, over: Partial<playerStats>) =>
+  ({ playerId, runs: 0, ballsFaced: 0, overs: 0, ballsBowled: 0, ...over }) as playerStats;
 
-/** Build a stats map: ids in `strong` get STRONG, everything else gets WEAK. */
-const makeStats = (
-  strong: string[],
-): Record<string, PlayerStrengthStats> => {
-  const set = new Set(strong);
-  const map: Record<string, PlayerStrengthStats> = {};
-  for (const id of ["s1", "s2", "s3", "w1", "w2", "w3"]) {
-    map[id] = set.has(id) ? STRONG : WEAK;
-  }
-  return map;
-};
-
-const gap = (
-  t1: player[],
-  t2: player[],
-  stats: Record<string, PlayerStrengthStats>,
-) =>
-  Math.abs(
-    computeTeamStrength(t1, stats) - computeTeamStrength(t2, stats),
-  );
-
-describe("balanceTeams", () => {
-  it("balances a lopsided even split to ~50/50", () => {
-    const stats = makeStats(["s1", "s2"]);
-    const team1 = [p("s1"), p("s2")]; // both strong
-    const team2 = [p("w1"), p("w2")]; // both weak
-
-    const result = balanceTeams(team1, team2, stats);
-
-    expect(result.moves).toBeGreaterThan(0);
-    // Counts unchanged for an even split (swaps only).
-    expect(result.team1).toHaveLength(2);
-    expect(result.team2).toHaveLength(2);
-    const { pct1 } = computeBalance(
-      computeTeamStrength(result.team1, stats),
-      computeTeamStrength(result.team2, stats),
-    );
-    expect(Math.abs(pct1 - 50)).toBeLessThanOrEqual(2);
-  });
-
-  it("improves balance and keeps team counts within 1 (odd split)", () => {
-    const stats = makeStats(["s1", "s2", "s3"]);
-    const team1 = [p("s1"), p("s2"), p("s3")]; // 3 strong
-    const team2 = [p("w1"), p("w2")]; // 2 weak
-
-    const before = gap(team1, team2, stats);
-    const result = balanceTeams(team1, team2, stats);
-
-    expect(result.moves).toBeGreaterThan(0);
-    expect(gap(result.team1, result.team2, stats)).toBeLessThan(before);
-    expect(
-      Math.abs(result.team1.length - result.team2.length),
-    ).toBeLessThanOrEqual(1);
-    // No player is lost or duplicated.
-    expect(ids([...result.team1, ...result.team2])).toEqual([
-      "s1",
-      "s2",
-      "s3",
-      "w1",
-      "w2",
+describe("buildForm", () => {
+  it("counts whole overs as well as the leftover balls", () => {
+    const form = buildForm([
+      {
+        timestamp: 1,
+        playerMatchStats: [line("a", { overs: 2, ballsBowled: 3, runsConceded: 20 })],
+      },
     ]);
+    expect(form.a.ballsBowled).toBe(15);
   });
 
-  it("never moves a locked player", () => {
-    const stats = makeStats(["s1", "s2"]);
-    const team1 = [p("s1"), p("s2")]; // s1 locked, s2 movable
-    const team2 = [p("w1"), p("w2")];
-
-    const result = balanceTeams(team1, team2, stats, ["s1"]);
-
-    expect(result.moves).toBeGreaterThan(0);
-    expect(result.team1.map((x) => x.id)).toContain("s1"); // stayed put
-    expect(result.team2.map((x) => x.id)).toContain("s2"); // movable one moved
+  it("uses only a player's own last 100 matches, in any order", () => {
+    const history = Array.from({ length: 130 }, (_, i) => ({
+      timestamp: i,
+      playerMatchStats: [
+        line("a", { runs: i < 30 ? 1000 : 1, ballsFaced: 1 }),
+        ...(i < 50 ? [line("b", { runs: 2, ballsFaced: 1 })] : []),
+      ],
+    }));
+    const form = buildForm(history);
+    expect(form.a).toMatchObject({ matches: 100, runs: 100, lastPlayed: 129 });
+    expect(form.b).toMatchObject({ matches: 50, runs: 100, lastPlayed: 49 });
   });
 
-  it("returns moves=0 for already-balanced teams and leaves them untouched", () => {
-    const stats = makeStats(["s1", "s2"]);
-    const team1 = [p("s1"), p("w1")]; // one strong + one weak
-    const team2 = [p("s2"), p("w2")]; // one strong + one weak
-
-    const result = balanceTeams(team1, team2, stats);
-
-    expect(result.moves).toBe(0);
-    expect(result.team1.map((x) => x.id)).toEqual(["s1", "w1"]);
-    expect(result.team2.map((x) => x.id)).toEqual(["s2", "w2"]);
-  });
-
-  it("returns moves=0 when every player is locked", () => {
-    const stats = makeStats(["s1", "s2"]);
-    const team1 = [p("s1"), p("s2")];
-    const team2 = [p("w1"), p("w2")];
-
-    const result = balanceTeams(team1, team2, stats, [
-      "s1",
-      "s2",
-      "w1",
-      "w2",
-    ]);
-
-    expect(result.moves).toBe(0);
+  it("skips a match in which no ball was bowled", () => {
+    expect(buildForm([{ timestamp: 1, playerMatchStats: [line("a", {})] }])).toEqual({});
   });
 });
 
-describe("balanceTeamsRandom", () => {
-  it("produces a fair split with all players and unchanged counts", () => {
-    const stats = makeStats(["s1", "s2"]);
-    const team1 = [p("s1"), p("s2")]; // both strong
-    const team2 = [p("w1"), p("w2")]; // both weak
+describe("decideTypes", () => {
+  const form: FormMap = {
+    bat: f(300, 20),
+    both: f(280, 8),
+    bowl: f(100, 7),
+    weak: f(150, 19),
+  };
 
-    const result = balanceTeamsRandom(team1, team2, stats, [], {
-      random: seeded(7),
-    });
-
-    expect(result.changed).toBe(true);
-    expect(result.team1).toHaveLength(2);
-    expect(result.team2).toHaveLength(2);
-    expect(ids([...result.team1, ...result.team2])).toEqual([
-      "s1",
-      "s2",
-      "w1",
-      "w2",
-    ]);
-    const { pct1 } = computeBalance(
-      computeTeamStrength(result.team1, stats),
-      computeTeamStrength(result.team2, stats),
+  it("finds batters, bowlers and all-rounders, whatever tag they had", () => {
+    const types = decideTypes(
+      [p("bat", "BOWL"), p("both"), p("bowl", "BAT"), p("weak")],
+      form,
+      NOW,
     );
-    expect(Math.abs(pct1 - 50)).toBeLessThanOrEqual(3);
+    expect(types.bat).toEqual({ type: "BAT", role: "BAT" });
+    expect(types.both.type).toBe("ALL");
+    expect(types.bowl).toEqual({ type: "BOWL", role: "BOWL" });
   });
 
-  it("yields different combinations across calls (variety)", () => {
-    const stats = makeStats(["s1", "s2", "s3"]);
-    const base1 = [p("s1"), p("s2"), p("w1")];
-    const base2 = [p("s3"), p("w2"), p("w3")];
+  it("only ever gives batter or bowler as the tag to save", () => {
+    const more = { ...form, best: f(400, 9), tail: f(90, 21) };
+    const types = decideTypes(Object.keys(more).map((id) => p(id)), more, NOW);
+    expect(types.both).toEqual({ type: "ALL", role: "BOWL" });
+    expect(types.best).toEqual({ type: "ALL", role: "BAT" });
+  });
 
-    const seen = new Set<string>();
-    for (let seed = 1; seed <= 12; seed++) {
-      const r = balanceTeamsRandom(base1, base2, stats, [], {
-        random: seeded(seed),
-      });
-      seen.add(ids(r.team1).join(","));
+  it("keeps the tag of a player with under 30 balls", () => {
+    const few = { ...form, new: f(500, 1, { ballsFaced: 29, ballsBowled: 29 }) };
+    expect(decideTypes([p("new", "BOWL")], few, NOW).new.role).toBe("BOWL");
+    expect(decideTypes([p("new", "BAT")], few, NOW).new.role).toBe("BAT");
+  });
+
+  it("compares with the club's regulars, not with those long gone", () => {
+    const old = { lastPlayed: NOW - 91 * DAY };
+    const gone = { g1: f(50, 6, old), g2: f(40, 6, old), g3: f(30, 6, old) };
+    const alone = decideTypes([p("weak")], form, NOW);
+    expect(decideTypes([p("weak")], { ...form, ...gone }, NOW)).toEqual(alone);
+  });
+});
+
+describe("balanceTeams", () => {
+  const spread = (n: number): FormMap =>
+    Object.fromEntries(
+      Array.from({ length: n }, (_, i) => [
+        `p${i}`,
+        f(100 + ((i * 7) % n) * 10, 8 + ((i * 5) % n), {
+          runs: 100 + ((i * 7) % n) * 10,
+          wickets: (i * 3) % n,
+        }),
+      ]),
+    );
+
+  it("always ends equal, or one apart when the total is odd", () => {
+    for (let n = 2; n <= 22; n++) {
+      const all = Array.from({ length: n }, (_, i) => p(`p${i}`));
+      for (const cut of [0, 1, Math.ceil(n * 0.7), n]) {
+        for (const form of [spread(n), {}]) {
+          const r = balanceTeams(all.slice(0, cut), all.slice(cut), form, NOW);
+          expect(Math.abs(r.team1.length - r.team2.length)).toBe(n % 2);
+          expect(ids([...r.team1, ...r.team2]).sort()).toEqual(ids(all).sort());
+        }
+      }
     }
-    // A fair roster has several ~50/50 partitions — expect more than one.
-    expect(seen.size).toBeGreaterThan(1);
   });
 
-  it("keeps locked players on their team", () => {
-    const stats = makeStats(["s1", "s2"]);
-    const team1 = [p("s1"), p("s2")];
-    const team2 = [p("w1"), p("w2")];
-
-    const result = balanceTeamsRandom(team1, team2, stats, ["s1"], {
-      random: seeded(3),
-    });
-
-    expect(result.team1.map((x) => x.id)).toContain("s1");
-    expect(
-      Math.abs(result.team1.length - result.team2.length),
-    ).toBeLessThanOrEqual(1);
+  it("shares bowlers 1st and 4th against 2nd and 3rd, 60/40 on economy", () => {
+    // The worked example agreed with Vinod: B 1.6, A 2.2, C 2.6, D 3.6.
+    const form: FormMap = {
+      A: f(null, 6, { wickets: 1 }),
+      B: f(null, 7, { wickets: 9 }),
+      C: f(null, 8, { wickets: 7 }),
+      D: f(null, 9, { wickets: 4 }),
+    };
+    const r = balanceTeams([p("A"), p("B")], [p("C"), p("D")], form, NOW);
+    expect(ids(r.team1)).toEqual(["B", "D"]);
+    expect(ids(r.team2)).toEqual(["A", "C"]);
   });
 
-  it("reports changed=false when there is nothing to shuffle", () => {
-    const stats = makeStats(["s1"]);
-    const team1 = [p("s1")];
-    const team2 = [p("w1")];
+  it("splits each type evenly, give or take one", () => {
+    const form = spread(16);
+    const all = Object.keys(form).map((id) => p(id));
+    const types = decideTypes(all, form, NOW);
+    const r = balanceTeams(all.slice(0, 8), all.slice(8), form, NOW);
+    for (const type of ["BOWL", "BAT", "ALL"]) {
+      const count = (t: player[]) => t.filter((x) => types[x.id].type === type).length;
+      expect(Math.abs(count(r.team1) - count(r.team2))).toBeLessThanOrEqual(1);
+    }
+  });
 
-    const result = balanceTeamsRandom(team1, team2, stats, ["s1", "w1"]);
+  it("gives the same teams on every tap, with corrected tags", () => {
+    const form = spread(13);
+    const all = Object.keys(form).map((id) => p(id, "BAT"));
+    const first = balanceTeams(all.slice(0, 7), all.slice(7), form, NOW);
+    const again = balanceTeams(first.team1, first.team2, form, NOW);
+    expect(again).toEqual(first);
+    const types = decideTypes(all, form, NOW);
+    for (const x of [...first.team1, ...first.team2]) {
+      expect(x.role).toBe(types[x.id].role);
+    }
+  });
+});
 
-    expect(result.changed).toBe(false);
-    expect(result.team1.map((x) => x.id)).toEqual(["s1"]);
-    expect(result.team2.map((x) => x.id)).toEqual(["w1"]);
+describe("teamShare", () => {
+  it("is half and half for 1st and 4th against 2nd and 3rd", () => {
+    const form: FormMap = {
+      a: f(400, null),
+      b: f(300, null),
+      c: f(200, null),
+      d: f(100, null),
+    };
+    expect(teamShare([p("a"), p("d")], [p("b"), p("c")], form, NOW)).toBeCloseTo(0.5);
+    expect(teamShare([p("a"), p("b")], [p("c"), p("d")], form, NOW)).toBeGreaterThan(0.6);
+  });
+
+  it("copes with empty teams", () => {
+    expect(teamShare([], [], {}, NOW)).toBe(0.5);
   });
 });

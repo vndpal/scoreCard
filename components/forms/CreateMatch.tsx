@@ -29,7 +29,6 @@ import { playerStats } from "@/types/playerStats";
 import { useAppContext } from "@/context/AppContext";
 import { Team } from "@/firebase/models/Team";
 import { TeamPlayerMapping } from "@/firebase/models/TeamPlayerMapping";
-import { placeCommonPlayer } from "@/utils/commonPlayer";
 import { PlayerMatchStats } from "@/firebase/models/PlayerMatchStats";
 import { Match } from "@/firebase/models/Match";
 import { Timestamp } from "@react-native-firebase/firestore";
@@ -59,9 +58,6 @@ export const CreateMatch = () => {
   const [showSnackbar, setShowSnackbar] = useState(false);
   const themeStyles = currentTheme === "dark" ? darkStyles : lightStyles;
   const insets = useSafeAreaInsets();
-  const [teamPlayers, setTeamPlayers] = useState<Map<string, player[]>>(
-    new Map()
-  );
 
   useEffect(() => {
     (async () => {
@@ -91,9 +87,6 @@ export const CreateMatch = () => {
         );
       }
 
-      const mappings = await TeamPlayerMapping.getAllFromClub(club.id);
-      setTeamPlayers(new Map(mappings.map((m) => [m.team, m.players ?? []])));
-
       const tournament = await Tournament.getByStatus("ongoing", club.id);
       if (tournament && tournament.length > 0) {
         setTournament(tournament[0]);
@@ -115,7 +108,6 @@ export const CreateMatch = () => {
 
     let team1Players: player[] = [];
     let team2Players: player[] = [];
-    let commonMoved = false;
 
     if (!quickMatch) {
       team1Players = await TeamPlayerMapping.getPlayersFromTeamAndClub(
@@ -126,12 +118,6 @@ export const CreateMatch = () => {
         team2,
         club.id
       );
-
-      // The common player always goes to the team batting first.
-      const placed = placeCommonPlayer(team1Players, team2Players);
-      team1Players = placed.batting;
-      team2Players = placed.fielding;
-      commonMoved = placed.moved;
 
       if (
         team1Players &&
@@ -155,12 +141,6 @@ export const CreateMatch = () => {
         );
         return;
       }
-    }
-
-    // Keeps Team setup in step, which decides the teams if edited mid-match.
-    if (commonMoved) {
-      await TeamPlayerMapping.createOrUpdate(team1, club.id, team1Players);
-      await TeamPlayerMapping.createOrUpdate(team2, club.id, team2Players);
     }
 
     const newMatch = await Match.create({
@@ -283,15 +263,6 @@ export const CreateMatch = () => {
     },
   });
 
-  const { team1: battingTeam, team2: fieldingTeam } = formik.values;
-  const common =
-    !formik.values.quickMatch && battingTeam !== fieldingTeam
-      ? placeCommonPlayer(
-          teamPlayers.get(battingTeam) ?? [],
-          teamPlayers.get(fieldingTeam) ?? []
-        ).common
-      : undefined;
-
   return (
     <View
       style={[
@@ -314,13 +285,6 @@ export const CreateMatch = () => {
       >
         {formik.errors.team1}
       </HelperText>
-      {common && (
-        <HelperText type="info" padding="none">
-          {`${common.name} is common and will play for ${
-            teams.find((t) => t.value === battingTeam)?.label ?? battingTeam
-          }, the team batting first.`}
-        </HelperText>
-      )}
       <Dropdown
         label="Fielding team"
         options={teams}

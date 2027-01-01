@@ -134,6 +134,21 @@ export class PlayerTournamentStats implements playerTournamentStats {
     return stats.map((stat) => new PlayerTournamentStats(stat.playerId, stat));
   }
 
+  /** Every tournament a player has played in. */
+  static async getAllForPlayer(
+    playerId: string,
+    clubId: string
+  ): Promise<PlayerTournamentStats[]> {
+    const stats = await firestoreService.query<playerTournamentStats>(
+      COLLECTION_NAME,
+      [
+        { field: "clubId", operator: "==", value: clubId },
+        { field: "playerId", operator: "==", value: playerId },
+      ]
+    );
+    return stats.map((stat) => new PlayerTournamentStats(stat.playerId, stat));
+  }
+
   static async getFromCache(
     tournamentId: string
   ): Promise<PlayerTournamentStats[]> {

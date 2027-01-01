@@ -88,7 +88,7 @@ export class PlayerCareerStats implements playerCareerStats {
     return stats.map((stat) => new PlayerCareerStats(stat.playerId, stat));
   }
 
-  static async getAllFromClub(clubId: string, fromCache = false): Promise<PlayerCareerStats[]> {
+  static async getAllFromClub(clubId: string): Promise<PlayerCareerStats[]> {
     const stats = await firestoreService.query<playerCareerStats>(
       COLLECTION_NAME,
       [
@@ -97,10 +97,7 @@ export class PlayerCareerStats implements playerCareerStats {
           operator: "==",
           value: clubId,
         },
-      ],
-      undefined,
-      undefined,
-      fromCache
+      ]
     );
     return stats.map((stat) => new PlayerCareerStats(stat.playerId, stat));
   }

@@ -36,10 +36,10 @@ export class Team implements team {
   // Active teams only. Legacy teams have no `enabled` field, so anything that
   // isn't explicitly `false` is treated as active. (Filtered client-side so
   // those legacy docs aren't excluded the way a Firestore `==` filter would.)
-  static async getAllByClubId(clubId: string, fromCache = false): Promise<Team[]> {
+  static async getAllByClubId(clubId: string): Promise<Team[]> {
     const teams = await firestoreService.query<team>(COLLECTION_NAME, [
       { field: "clubId", operator: "==", value: clubId },
-    ], undefined, undefined, fromCache);
+    ]);
     return teams
       .filter((team) => team.enabled !== false)
       .map((team) => new Team(team.id ?? "", team));

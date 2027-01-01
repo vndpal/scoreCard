@@ -70,7 +70,7 @@ export class TeamPlayerMapping implements teamPlayerMapping {
     }
   }
 
-  static async getAllFromClub(clubId: string, fromCache = false): Promise<TeamPlayerMapping[]> {
+  static async getAllFromClub(clubId: string): Promise<TeamPlayerMapping[]> {
     const mappings = await firestoreService.query<{
       id: string;
       team: string;
@@ -82,7 +82,7 @@ export class TeamPlayerMapping implements teamPlayerMapping {
         operator: "==",
         value: clubId,
       },
-    ], undefined, undefined, fromCache);
+    ]);
     return mappings.map(
       ({ id, team, clubId, players }) =>
         new TeamPlayerMapping(id, team, clubId, players)

@@ -46,14 +46,14 @@ export class Player implements player {
     return players.map((player) => new Player(player.id, player));
   }
 
-  static async getAllFromClub(clubId: string, fromCache = false): Promise<Player[]> {
+  static async getAllFromClub(clubId: string): Promise<Player[]> {
     const players = await firestoreService.query<player>(COLLECTION_NAME, [
       {
         field: "clubId",
         operator: "==",
         value: clubId,
       },
-    ], undefined, undefined, fromCache);
+    ]);
     return players.map((player) => new Player(player.id, player));
   }
 

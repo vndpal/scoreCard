@@ -71,30 +71,16 @@ export class Match implements Omit<match, "team1score" | "team2score"> {
     return data ? new Match(matchId, data) : null;
   }
 
-  static async getLatestMatch(clubId: string, fromCache = false): Promise<match | null> {
+  static async getLatestMatch(clubId: string): Promise<match | null> {
     const latestMatch = await firestoreService.getLatest<
       match & { id: string }
     >(
       COLLECTION_NAME,
       [{ field: "clubId", operator: "==", value: clubId }],
       "startDateTime",
-      "desc",
-      fromCache
+      "desc"
     );
     return latestMatch ? { ...latestMatch, matchId: latestMatch.id } : null;
-  }
-
-  /** Newest first. Throws if they can't be read. */
-  static async getLatestMatchIds(
-    clubId: string,
-    count: number
-  ): Promise<string[]> {
-    return firestoreService.getLatestIds(
-      COLLECTION_NAME,
-      [{ field: "clubId", operator: "==", value: clubId }],
-      "startDateTime",
-      count
-    );
   }
 
   static async getAll(): Promise<match[]> {

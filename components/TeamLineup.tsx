@@ -32,9 +32,10 @@ import { player, PlayerRole } from "@/types/player";
 import { ROLE_META, getPlayerRole } from "@/constants/playerRoles";
 import {
   FormMap,
+  PlayerType,
   balanceTeams,
   buildForm,
-  teamShare,
+  compareTeams,
 } from "@/utils/teamBalance";
 import { loadClubMatchHistory } from "@/utils/clubMatchHistory";
 import { team } from "@/types/team";
@@ -84,6 +85,12 @@ const PALETTE = {
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
+const TYPE_LABEL: Record<PlayerType, string> = {
+  BOWL: "Bowlers",
+  BAT: "Batters",
+  ALL: "All-rounders",
+};
+
 interface TeamBalanceBarProps {
   team1: team;
   team2: team;
@@ -104,11 +111,11 @@ const TeamBalanceBar: React.FC<TeamBalanceBarProps> = ({
   team2Color,
   form,
 }) => {
-  const share1 = useMemo(
-    () =>
-      form ? teamShare(team1Players, team2Players, form, nowSeconds()) : 0.5,
+  const comparison = useMemo(
+    () => compareTeams(team1Players, team2Players, form ?? {}, nowSeconds()),
     [team1Players, team2Players, form],
   );
+  const share1 = form ? comparison.share : 0.5;
   const pct1 = form ? `${Math.round(share1 * 100)}%` : "–";
   const pct2 = form ? `${100 - Math.round(share1 * 100)}%` : "–";
 
@@ -157,6 +164,36 @@ const TeamBalanceBar: React.FC<TeamBalanceBarProps> = ({
             style={[styles.balanceDot, { backgroundColor: team2Color }]}
           />
         </View>
+      </View>
+      {/* Like against like: bowlers with bowlers, batters with batters. */}
+      <View style={styles.balanceTypes}>
+        {comparison.types.map(({ type, count1, count2, share }) => (
+          <View
+            key={type}
+            style={styles.balanceTypeRow}
+            accessible
+            accessibilityLabel={`${TYPE_LABEL[type]}: ${team1.teamShortName} ${form ? count1 : "unknown"}, ${team2.teamShortName} ${form ? count2 : "unknown"}`}
+          >
+            <Text style={styles.balanceTypeLabel}>{TYPE_LABEL[type]}</Text>
+            <Text style={[styles.balanceTypeCount, { color: team1Color }]}>
+              {form ? count1 : "–"}
+            </Text>
+            <View style={styles.balanceTypeBar}>
+              {form && share !== null && (
+                <>
+                  <View style={{ flex: share, backgroundColor: team1Color }} />
+                  <View
+                    style={{ flex: 1 - share, backgroundColor: team2Color }}
+                  />
+                </>
+              )}
+              <View style={styles.balanceTypeMiddle} />
+            </View>
+            <Text style={[styles.balanceTypeCount, { color: team2Color }]}>
+              {form ? count2 : "–"}
+            </Text>
+          </View>
+        ))}
       </View>
     </View>
   );
@@ -1608,6 +1645,42 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
+  },
+  balanceTypes: {
+    marginTop: 8,
+    gap: 5,
+  },
+  balanceTypeRow: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  balanceTypeLabel: {
+    width: 84,
+    fontSize: 12,
+    color: PALETTE.muted,
+  },
+  balanceTypeCount: {
+    width: 22,
+    fontSize: 13,
+    fontWeight: "700",
+    textAlign: "center",
+  },
+  balanceTypeBar: {
+    flex: 1,
+    height: 6,
+    borderRadius: 3,
+    overflow: "hidden",
+    flexDirection: "row",
+    backgroundColor: PALETTE.border,
+  },
+  balanceTypeMiddle: {
+    position: "absolute",
+    left: "50%",
+    width: 2,
+    marginLeft: -1,
+    top: 0,
+    bottom: 0,
+    backgroundColor: PALETTE.card,
   },
   balanceDot: {
     width: 8,

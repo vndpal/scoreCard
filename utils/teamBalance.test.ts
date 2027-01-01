@@ -5,8 +5,8 @@ import {
   PlayerForm,
   balanceTeams,
   buildForm,
+  compareTeams,
   decideTypes,
-  teamShare,
 } from "./teamBalance";
 
 const NOW = 1_800_000_000;
@@ -133,17 +133,18 @@ describe("balanceTeams", () => {
     }
   });
 
-  it("shares bowlers 1st and 4th against 2nd and 3rd, 60/40 on economy", () => {
-    // The worked example agreed with Vinod: B 1.6, A 2.2, C 2.6, D 3.6.
+  it("weighs economy 60 and wickets 40 when ranking bowlers", () => {
+    // The worked example agreed with Vinod ranks them B, A, C, D.
     const form: FormMap = {
       A: f(null, 6, { wickets: 1 }),
       B: f(null, 7, { wickets: 9 }),
       C: f(null, 8, { wickets: 7 }),
       D: f(null, 9, { wickets: 4 }),
     };
-    const r = balanceTeams([p("A"), p("B")], [p("C"), p("D")], form, NOW);
-    expect(ids(r.team1)).toEqual(["B", "D"]);
-    expect(ids(r.team2)).toEqual(["A", "C"]);
+    const share = (t1: string[], t2: string[]) =>
+      compareTeams(t1.map((x) => p(x)), t2.map((x) => p(x)), form, NOW).share;
+    expect(share(["B", "D"], ["A", "C"])).toBeCloseTo(0.5);
+    expect(share(["B", "C"], ["A", "D"])).toBeGreaterThan(0.5);
   });
 
   it("splits each type evenly, give or take one", () => {
@@ -157,32 +158,52 @@ describe("balanceTeams", () => {
     }
   });
 
-  it("gives the same teams on every tap, with corrected tags", () => {
-    const form = spread(13);
-    const all = Object.keys(form).map((id) => p(id, "BAT"));
-    const first = balanceTeams(all.slice(0, 7), all.slice(7), form, NOW);
-    const again = balanceTeams(first.team1, first.team2, form, NOW);
-    expect(again).toEqual(first);
-    const types = decideTypes(all, form, NOW);
-    for (const x of [...first.team1, ...first.team2]) {
-      expect(x.role).toBe(types[x.id].role);
+  it("gives other teams on every tap, still close, with corrected tags", () => {
+    for (const n of [4, 9, 14, 15]) {
+      const form = spread(n);
+      const all = Object.keys(form).map((id) => p(id, "BAT"));
+      const types = decideTypes(all, form, NOW);
+      let now = { team1: all.slice(0, n / 2), team2: all.slice(n / 2) };
+      for (let tap = 0; tap < 10; tap++) {
+        const next = balanceTeams(now.team1, now.team2, form, NOW);
+        const before = ids(now.team1).sort().join();
+        expect(ids(next.team1).sort().join()).not.toBe(before);
+        expect(ids(next.team2).sort().join()).not.toBe(before);
+        for (const x of [...next.team1, ...next.team2]) {
+          expect(x.role).toBe(types[x.id].role);
+        }
+        if (n % 2 === 0) {
+          const { share } = compareTeams(next.team1, next.team2, form, NOW);
+          expect(Math.abs(share - 0.5)).toBeLessThan(0.06);
+        }
+        now = next;
+      }
     }
   });
 });
 
-describe("teamShare", () => {
-  it("is half and half for 1st and 4th against 2nd and 3rd", () => {
-    const form: FormMap = {
-      a: f(400, null),
-      b: f(300, null),
-      c: f(200, null),
-      d: f(100, null),
-    };
-    expect(teamShare([p("a"), p("d")], [p("b"), p("c")], form, NOW)).toBeCloseTo(0.5);
-    expect(teamShare([p("a"), p("b")], [p("c"), p("d")], form, NOW)).toBeGreaterThan(0.6);
+describe("compareTeams", () => {
+  const form: FormMap = {
+    a: f(400, null),
+    b: f(300, null),
+    c: f(200, null),
+    d: f(100, null),
+    e: f(null, 8),
+  };
+
+  it("compares each type on its own", () => {
+    const even = compareTeams([p("a"), p("d")], [p("b"), p("c"), p("e")], form, NOW);
+    expect(even.types.map((t) => [t.type, t.count1, t.count2])).toEqual([
+      ["BOWL", 0, 1],
+      ["BAT", 2, 2],
+      ["ALL", 0, 0],
+    ]);
+    expect(even.types.map((t) => t.share)).toEqual([0, 0.5, null]);
+    const lopsided = compareTeams([p("a"), p("b")], [p("c"), p("d")], form, NOW);
+    expect(lopsided.types[1].share).toBeGreaterThan(0.55);
   });
 
   it("copes with empty teams", () => {
-    expect(teamShare([], [], {}, NOW)).toBe(0.5);
+    expect(compareTeams([], [], {}, NOW).share).toBe(0.5);
   });
 });

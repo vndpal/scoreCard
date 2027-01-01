@@ -16,7 +16,8 @@ export type PlayerForm = {
 
 export type FormMap = Record<string, PlayerForm>;
 
-type PlayerType = "BOWL" | "BAT" | "ALL";
+export type PlayerType = "BOWL" | "BAT" | "ALL";
+const TYPE_ORDER: PlayerType[] = ["BOWL", "BAT", "ALL"];
 
 const FORM_MATCHES = 100;
 /** Under this many balls, a strike rate or economy says too little. */
@@ -170,8 +171,7 @@ const rankGroup = (
     const sa = score(a.id);
     const sb = score(b.id);
     if (Math.abs(sa - sb) > 1e-9) return sa < sb ? -1 : 1;
-    // Level: strike rate or economy decides, then the name, so that the same
-    // players always give the same teams.
+    // Level: strike rate or economy decides, then the name.
     return rate(a.id) - rate(b.id) || a.name.localeCompare(b.name);
   });
 };
@@ -181,7 +181,7 @@ const rankedGroups = (
   form: FormMap,
   types: Record<string, Decided>,
 ): player[][] =>
-  (["BOWL", "BAT", "ALL"] as PlayerType[]).map((type) =>
+  TYPE_ORDER.map((type) =>
     rankGroup(
       players.filter((p) => types[p.id].type === type),
       type,
@@ -189,60 +189,153 @@ const rankedGroups = (
     ),
   );
 
+/** A player's worth by place in their group: 1 for the best, over 0.5 for the last. */
+const placeStrength = (place: number, size: number) => 1 - place / (2 * size);
+
+/** How many splits to try for each tap of Balance. */
+const TRIES = 2000;
 /**
- * Shares the players of both teams out again: bowlers, then batters, then
- * all-rounders. Within a group the best goes to one team, the 2nd and 3rd to
- * the other, the 4th to the first, and so on. An odd one out joins the smaller
- * team, so the teams are equal, or one apart when the total is odd. Each
- * returned player carries the tag their stats call for.
+ * How far from the fairest split a tap may land: about one pair of neighbours
+ * in a ranking swapped. Without it, small groups would have only a split or
+ * two to choose from.
+ */
+const SLACK = 0.2;
+
+const shuffled = <T>(items: T[], random: () => number): T[] => {
+  const a = [...items];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+};
+
+/** The same whichever side is which. */
+const pairingKey = (team1: player[], team2: player[]) =>
+  [team1, team2]
+    .map((t) =>
+      t
+        .map((p) => p.id)
+        .sort()
+        .join(),
+    )
+    .sort()
+    .join("|");
+
+/**
+ * Shares the players of both teams out again, differently on every call.
+ *
+ * Each type is split evenly: bowlers, then batters, then all-rounders, with an
+ * odd one out joining the smaller team, so the teams are equal, or one apart
+ * when the total is odd. Of many random splits, those where each type is
+ * closest in ranking, and no side gets the better half every time, are kept,
+ * and one of them is picked. Each returned player carries the tag their stats
+ * call for.
  */
 export const balanceTeams = (
   team1Players: player[],
   team2Players: player[],
   form: FormMap,
   nowSeconds: number,
+  random: () => number = Math.random,
 ): { team1: player[]; team2: player[] } => {
   const all = [...team1Players, ...team2Players];
   const types = decideTypes(all, form, nowSeconds);
-  const sides: [player[], player[]] = [[], []];
+  const groups = rankedGroups(all, form, types).map((group) =>
+    group.map((p, place) => ({
+      p: { ...p, role: types[p.id].role },
+      strength: placeStrength(place, group.length),
+    })),
+  );
 
-  rankedGroups(all, form, types).forEach((group, g) => {
-    // Take turns at getting the best of a group.
-    const first = g % 2;
-    group.forEach((p, i) => {
-      const turn = [first, 1 - first, 1 - first, first][i % 4];
-      const isOddOneOut = i === group.length - 1 && i % 2 === 0;
+  const split = () => {
+    const sides: [player[], player[]] = [[], []];
+    let perType = 0;
+    let overall = 0;
+    for (const group of groups) {
+      if (group.length === 0) continue;
       const gap = sides[0].length - sides[1].length;
-      const side = isOddOneOut && gap !== 0 ? (gap > 0 ? 1 : 0) : turn;
-      sides[side].push({ ...p, role: types[p.id].role });
-    });
-  });
+      const extraToTeam1 = gap === 0 ? random() < 0.5 : gap < 0;
+      const half = group.length / 2;
+      const size1 = extraToTeam1 ? Math.ceil(half) : Math.floor(half);
+      const sums = [0, 0];
+      shuffled(group, random).forEach(({ p, strength }, i) => {
+        const side = i < size1 ? 0 : 1;
+        sides[side].push(p);
+        sums[side] += strength;
+      });
+      // Averages, so that having the odd one out isn't a lead in itself.
+      const size2 = group.length - size1;
+      const lead =
+        size1 && size2 ? (sums[0] / size1 - sums[1] / size2) * half : 0;
+      perType += Math.abs(lead);
+      overall += lead;
+    }
+    return { sides, unfairness: perType + Math.abs(overall) };
+  };
 
-  return { team1: sides[0], team2: sides[1] };
+  const splits = Array.from({ length: TRIES }, split);
+  const now = pairingKey(team1Players, team2Players);
+  const fresh = splits.filter((s) => pairingKey(...s.sides) !== now);
+  const options = fresh.length > 0 ? fresh : splits;
+  const fairest = Math.min(...options.map((s) => s.unfairness));
+  const pool = options.filter((s) => s.unfairness <= fairest + SLACK);
+  // Of a few picked at random, take the one that mixes the teams up the most.
+  const inTeam1 = new Set(team1Players.map((p) => p.id));
+  const unchanged = ([side]: [player[], player[]]) => {
+    const kept =
+      side.filter((p) => inTeam1.has(p.id)).length +
+      (all.length - inTeam1.size) -
+      side.filter((p) => !inTeam1.has(p.id)).length;
+    return Math.max(kept, all.length - kept); // swapped sides are no change
+  };
+  const [team1, team2] = Array.from(
+    { length: 3 },
+    () => pool[Math.floor(random() * pool.length)].sides,
+  ).reduce((a, b) => (unchanged(b) < unchanged(a) ? b : a));
+  return { team1, team2 };
 };
 
-/**
- * Team 1's share of the strength on the balance bar, 0 to 1. A player counts
- * by their place in their own group: 1 for the best, down to 1/n for the last.
- */
-export const teamShare = (
+export type TeamComparison = {
+  /** Team 1's share of everyone's strength, 0 to 1. */
+  share: number;
+  /** The same within each type. share is null when neither team has any. */
+  types: {
+    type: PlayerType;
+    count1: number;
+    count2: number;
+    share: number | null;
+  }[];
+};
+
+/** How two teams compare, for the balance section, by the same rankings. */
+export const compareTeams = (
   team1Players: player[],
   team2Players: player[],
   form: FormMap,
   nowSeconds: number,
-): number => {
+): TeamComparison => {
   const all = [...team1Players, ...team2Players];
-  if (all.length === 0) return 0.5;
   const inTeam1 = new Set(team1Players.map((p) => p.id));
-  const types = decideTypes(all, form, nowSeconds);
-  let team1 = 0;
-  let total = 0;
-  for (const group of rankedGroups(all, form, types)) {
-    group.forEach((p, i) => {
-      const strength = (group.length - i) / group.length;
-      total += strength;
-      if (inTeam1.has(p.id)) team1 += strength;
+  const groups = rankedGroups(all, form, decideTypes(all, form, nowSeconds));
+  const sums = [0, 0];
+  const types = groups.map((group, g) => {
+    const own = [0, 0];
+    group.forEach((p, place) => {
+      own[inTeam1.has(p.id) ? 0 : 1] += placeStrength(place, group.length);
     });
-  }
-  return team1 / total;
+    sums[0] += own[0];
+    sums[1] += own[1];
+    const count1 = group.filter((p) => inTeam1.has(p.id)).length;
+    return {
+      type: TYPE_ORDER[g],
+      count1,
+      count2: group.length - count1,
+      share: group.length ? own[0] / (own[0] + own[1]) : null,
+    };
+  });
+  return {
+    share: all.length ? sums[0] / (sums[0] + sums[1]) : 0.5,
+    types,
+  };
 };

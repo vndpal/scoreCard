@@ -192,6 +192,47 @@ export const firestoreService = {
     }
   },
 
+  /** Like `query`, and says whether the answer came from the phone's cache. */
+  queryWithSource: async <T>(
+    collectionName: string,
+    filters: { field: string; operator: WhereFilterOp; value: any }[]
+  ): Promise<{ rows: T[]; fromCache: boolean }> => {
+    const snapshot = await getDocs(
+      query(
+        collection(db, collectionName),
+        ...filters.map(({ field, operator, value }) =>
+          where(field, operator, value)
+        )
+      )
+    );
+    return {
+      rows: snapshot.docs.map(
+        (doc) => ({ id: doc.id, ...(doc.data() as any) } as T)
+      ),
+      fromCache: snapshot.metadata.fromCache,
+    };
+  },
+
+  /** Ids of the latest documents, newest first. */
+  getLatestIds: async (
+    collectionName: string,
+    filters: { field: string; operator: WhereFilterOp; value: any }[],
+    orderByField: string,
+    count: number
+  ): Promise<string[]> => {
+    const snapshot = await getDocs(
+      query(
+        collection(db, collectionName),
+        ...filters.map(({ field, operator, value }) =>
+          where(field, operator, value)
+        ),
+        orderBy(orderByField, "desc"),
+        limit(count)
+      )
+    );
+    return snapshot.docs.map((doc) => doc.id);
+  },
+
   clearDatabase: async (): Promise<void> => {
     try {
       // Predefined list of collections to clear

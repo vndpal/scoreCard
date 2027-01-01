@@ -1,301 +1,338 @@
-import { player } from "@/types/player";
+import { getPlayerRole } from "@/constants/playerRoles";
+import { player, PlayerRole } from "@/types/player";
+import type { playerMatchStats } from "@/types/playerMatchStats";
 
-export type PlayerStrengthStats = {
-  sr: number;
-  eco: number;
-  runs: number;
-  wickets: number;
+/** A player's totals over their own last matches. */
+export type PlayerForm = {
   matches: number;
+  runs: number;
   ballsFaced: number;
+  wickets: number;
   ballsBowled: number;
+  runsConceded: number;
+  /** When they last played, in seconds. */
+  lastPlayed: number;
 };
 
-const clamp = (v: number, min: number, max: number): number =>
-  Math.min(Math.max(v, min), max);
+export type FormMap = Record<string, PlayerForm>;
 
-const asymmetricScore = (
-  delta: number,
-  bonusSpan: number,
-  penaltySpan: number,
-): number =>
-  delta >= 0
-    ? clamp(delta / bonusSpan, 0, 1)
-    : clamp(delta / penaltySpan, -1, 0);
+type PlayerType = "BOWL" | "BAT" | "ALL";
+const TYPE_ORDER: PlayerType[] = ["BOWL", "BAT", "ALL"];
 
-export const computePlayerScore = (
-  stats: PlayerStrengthStats | undefined,
-): number => {
-  const ballsFaced = stats?.ballsFaced ?? 0;
-  const ballsBowled = stats?.ballsBowled ?? 0;
+const FORM_MATCHES = 100;
+/** Under this many balls, a strike rate or economy says too little. */
+const MIN_BALLS = 30;
+/** Types are decided against the club's regulars: played in this many days. */
+const REGULAR_DAYS = 90;
+/** In the top half of both lists makes an all-rounder. */
+const ALL_ROUNDER_CUT = 0.5;
+/** Strike rate or economy counts for this much, runs or wickets for the rest. */
+const RATE_WEIGHT = 0.6;
 
-  const srScore = asymmetricScore((stats?.sr ?? 0) - 200, 400, 150);
-  const ecoScore = asymmetricScore(15 - (stats?.eco ?? 0), 15, 21);
+const num = (v: unknown) =>
+  typeof v === "number" && Number.isFinite(v) ? v : 0;
 
-  const batSub =
-    ballsFaced > 0
-      ? srScore * 0.75 +
-        clamp(((stats?.runs ?? 0) - 250) / 250, -1, 1) * 0.25
-      : 0;
-
-  const bowlSub =
-    ballsBowled > 0
-      ? ecoScore * 0.75 +
-        clamp(((stats?.wickets ?? 0) - 10) / 10, -1, 1) * 0.25
-      : 0;
-
-  const penalty = (s: number) => (s < 0 ? s * 1.5 : s);
-
-  const totalBalls = ballsFaced + ballsBowled;
-  if (totalBalls === 0) return 50;
-  const raw =
-    (penalty(batSub) * ballsFaced + penalty(bowlSub) * ballsBowled) /
-    totalBalls;
-
-  return clamp(50 + raw * 50, 0, 100);
-};
-
-export const computeTeamStrength = (
-  players: player[],
-  statsMap: Record<string, PlayerStrengthStats>,
-): number => {
-  if (!players || players.length === 0) return 0;
-  let sum = 0;
-  for (const p of players) {
-    sum += computePlayerScore(statsMap[p.id]);
+/** Each player's totals over the last 100 matches they were picked for. */
+export const buildForm = (
+  history: Pick<playerMatchStats, "playerMatchStats" | "timestamp">[],
+): FormMap => {
+  const form: FormMap = {};
+  const newestFirst = [...history].sort(
+    (a, b) => num(b.timestamp) - num(a.timestamp),
+  );
+  for (const match of newestFirst) {
+    const lines = match.playerMatchStats ?? [];
+    const wasPlayed = lines.some(
+      (l) => num(l.ballsFaced) + num(l.overs) + num(l.ballsBowled) > 0,
+    );
+    if (!wasPlayed) continue;
+    for (const line of lines) {
+      const f = (form[line.playerId] ??= {
+        matches: 0,
+        runs: 0,
+        ballsFaced: 0,
+        wickets: 0,
+        ballsBowled: 0,
+        runsConceded: 0,
+        lastPlayed: num(match.timestamp),
+      });
+      if (f.matches >= FORM_MATCHES) continue;
+      f.matches += 1;
+      f.runs += num(line.runs);
+      f.ballsFaced += num(line.ballsFaced);
+      f.wickets += num(line.wickets);
+      // `ballsBowled` holds only the balls of an unfinished over.
+      f.ballsBowled += num(line.overs) * 6 + num(line.ballsBowled);
+      f.runsConceded += num(line.runsConceded);
+    }
   }
-  return sum;
+  return form;
 };
 
-export const computeBalance = (
-  t1Strength: number,
-  t2Strength: number,
-): { share1: number; share2: number; pct1: number; pct2: number } => {
-  const total = t1Strength + t2Strength;
-  if (total <= 0) {
-    return { share1: 0.5, share2: 0.5, pct1: 50, pct2: 50 };
-  }
-  const share1 = t1Strength / total;
-  const share2 = 1 - share1;
-  const pct1 = Math.round(share1 * 100);
-  const pct2 = 100 - pct1;
-  return { share1, share2, pct1, pct2 };
+const strikeRate = (f?: PlayerForm) =>
+  f && f.ballsFaced >= MIN_BALLS ? (f.runs / f.ballsFaced) * 100 : null;
+
+const economy = (f?: PlayerForm) =>
+  f && f.ballsBowled >= MIN_BALLS ? (f.runsConceded / f.ballsBowled) * 6 : null;
+
+/** 1 for the best; level players share a position. No value, no position. */
+const positions = (
+  ids: string[],
+  value: (id: string) => number | null,
+  lowerIsBetter = false,
+): Map<string, number> => {
+  const rated = ids.flatMap((id) => {
+    const v = value(id);
+    return v === null ? [] : [{ id, v: lowerIsBetter ? -v : v }];
+  });
+  return new Map(
+    rated.map(({ id, v }) => [id, 1 + rated.filter((o) => o.v > v).length]),
+  );
 };
 
-export type BalanceResult = {
-  team1: player[];
-  team2: player[];
-  moves: number;
-};
-
-// Minimum strength-point improvement required to apply a move. ~0.5 out of a
-// combined total of several hundred is well under 0.1% — below this we treat the
-// teams as already balanced and stop, avoiding pointless reshuffles.
-const BALANCE_EPSILON = 0.5;
+type Decided = { type: PlayerType; role: PlayerRole };
 
 /**
- * Rearranges two teams with the fewest, most impactful moves so their combined
- * strength is split as close to 50/50 as achievable.
+ * Batter, bowler or all-rounder for each player, from where their strike rate
+ * and economy stand among the club's regulars. Someone in the top half of both
+ * is an all-rounder; everyone else is whichever they stand higher in, which
+ * covers the top 40% of each list too. `role` is the tag to save: there is no
+ * all-rounder tag, so theirs is their stronger side. Without enough balls to
+ * judge, a player keeps the tag they have.
+ */
+export const decideTypes = (
+  players: player[],
+  form: FormMap,
+  nowSeconds: number,
+): Record<string, Decided> => {
+  const since = nowSeconds - REGULAR_DAYS * 24 * 60 * 60;
+  const pool = [
+    ...new Set([
+      ...players.map((p) => p.id),
+      ...Object.keys(form).filter((id) => form[id].lastPlayed >= since),
+    ]),
+  ];
+  const bat = positions(pool, (id) => strikeRate(form[id]));
+  const bowl = positions(pool, (id) => economy(form[id]), true);
+
+  const out: Record<string, Decided> = {};
+  for (const p of players) {
+    const batPos = bat.get(p.id);
+    const bowlPos = bowl.get(p.id);
+    const batShare = batPos === undefined ? Infinity : batPos / bat.size;
+    const bowlShare = bowlPos === undefined ? Infinity : bowlPos / bowl.size;
+    const role: PlayerRole =
+      batShare === bowlShare
+        ? getPlayerRole(p)
+        : batShare < bowlShare
+          ? "BAT"
+          : "BOWL";
+    const isAllRounder =
+      batShare <= ALL_ROUNDER_CUT && bowlShare <= ALL_ROUNDER_CUT;
+    out[p.id] = { type: isAllRounder ? "ALL" : role, role };
+  }
+  return out;
+};
+
+/** Best first. Players are only ever compared with others of their own type. */
+const rankGroup = (
+  group: player[],
+  type: PlayerType,
+  form: FormMap,
+): player[] => {
+  const ids = group.map((p) => p.id);
+  const perMatch = (id: string, key: "runs" | "wickets") => {
+    const f = form[id];
+    return f && f.matches > 0 ? f[key] / f.matches : 0;
+  };
+  const sr = positions(ids, (id) => strikeRate(form[id]));
+  const eco = positions(ids, (id) => economy(form[id]), true);
+  const runs = positions(ids, (id) => perMatch(id, "runs"));
+  const wickets = positions(ids, (id) => perMatch(id, "wickets"));
+
+  const side = (
+    id: string,
+    rate: Map<string, number>,
+    amount: Map<string, number>,
+  ) => {
+    const ratePos = rate.get(id);
+    return ratePos === undefined
+      ? Infinity // not enough balls to judge: after everyone who can be
+      : RATE_WEIGHT * ratePos + (1 - RATE_WEIGHT) * amount.get(id)!;
+  };
+  const score = (id: string) =>
+    (type === "BOWL" ? 0 : side(id, sr, runs)) +
+    (type === "BAT" ? 0 : side(id, eco, wickets));
+  const rate = (id: string) =>
+    (type === "BOWL" ? 0 : (sr.get(id) ?? 0)) +
+    (type === "BAT" ? 0 : (eco.get(id) ?? 0));
+
+  return [...group].sort((a, b) => {
+    const sa = score(a.id);
+    const sb = score(b.id);
+    if (Math.abs(sa - sb) > 1e-9) return sa < sb ? -1 : 1;
+    // Level: strike rate or economy decides, then the name.
+    return rate(a.id) - rate(b.id) || a.name.localeCompare(b.name);
+  });
+};
+
+const rankedGroups = (
+  players: player[],
+  form: FormMap,
+  types: Record<string, Decided>,
+): player[][] =>
+  TYPE_ORDER.map((type) =>
+    rankGroup(
+      players.filter((p) => types[p.id].type === type),
+      type,
+      form,
+    ),
+  );
+
+/**
+ * A player's worth by place in their group, from about 1 for the best to about
+ * 0.5 for the last. Every group averages 0.75, whatever its size, so no type
+ * counts for more than another and only the place within it matters.
+ */
+const placeStrength = (place: number, size: number) =>
+  0.75 + (size - 1 - 2 * place) / (4 * size);
+
+/** How many splits to try for each tap of Balance. */
+const TRIES = 2000;
+/**
+ * How far from the fairest split a tap may land: about one pair of neighbours
+ * in a ranking swapped. Without it, small groups would have only a split or
+ * two to choose from.
+ */
+const SLACK = 0.2;
+
+const shuffled = <T>(items: T[], random: () => number): T[] => {
+  const a = [...items];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+};
+
+/** The same whichever side is which. */
+const pairingKey = (team1: player[], team2: player[]) =>
+  [team1, team2]
+    .map((t) =>
+      t
+        .map((p) => p.id)
+        .sort()
+        .join(),
+    )
+    .sort()
+    .join("|");
+
+/**
+ * Shares the players of both teams out again, differently on every call.
  *
- * Greedy hill-climb on the strength gap D = S1 - S2 (total strength is constant
- * since players only move between the two sides, so minimizing |D| drives the
- * balance bar to 50/50). Each iteration applies the single best operation:
- *   - a 1-for-1 swap (preserves both team counts), or
- *   - a one-way move, allowed only from the strictly larger team so the counts
- *     stay within 1 of each other.
- * Players in `lockedIds` (already batted/bowled) count toward strength but are
- * never moved. Deterministic: ties resolve to the first candidate found.
+ * Each type is split evenly: bowlers, then batters, then all-rounders, with an
+ * odd one out joining the smaller team, so the teams are equal, or one apart
+ * when the total is odd. Of many random splits, those where each type is
+ * closest in ranking, and no side gets the better half every time, are kept,
+ * and one of them is picked. Each returned player carries the tag their stats
+ * call for. With an odd total, `inBiggerTeam` can name a player who must be in
+ * the team with the extra one.
  */
 export const balanceTeams = (
   team1Players: player[],
   team2Players: player[],
-  statsMap: Record<string, PlayerStrengthStats>,
-  lockedIds: string[] = [],
-): BalanceResult => {
-  const t1 = [...team1Players];
-  const t2 = [...team2Players];
-  const locked = new Set(lockedIds);
-  const scoreOf = (p: player) => computePlayerScore(statsMap[p.id]);
+  form: FormMap,
+  nowSeconds: number,
+  random: () => number = Math.random,
+  inBiggerTeam?: string | null,
+): { team1: player[]; team2: player[] } => {
+  const all = [...team1Players, ...team2Players];
+  const types = decideTypes(all, form, nowSeconds);
+  const groups = rankedGroups(all, form, types).map((group) =>
+    group.map((p, place) => ({
+      p: { ...p, role: types[p.id].role },
+      strength: placeStrength(place, group.length),
+    })),
+  );
 
-  let s1 = t1.reduce((sum, p) => sum + scoreOf(p), 0);
-  let s2 = t2.reduce((sum, p) => sum + scoreOf(p), 0);
-  let moves = 0;
-
-  // Each applied op strictly shrinks |D| by > EPSILON, so this is a generous
-  // upper bound on the number of improving steps; the real terminator is the
-  // "no improving op" break below.
-  const maxIterations = 1 + Math.ceil(Math.abs(s1 - s2) / BALANCE_EPSILON);
-
-  type Op =
-    | { type: "swap"; i: number; j: number }
-    | { type: "move"; from: 1 | 2; i: number };
-
-  for (let iter = 0; iter < maxIterations; iter++) {
-    const currentAbs = Math.abs(s1 - s2);
-    let bestAbs = Infinity;
-    let bestOp: Op | null = null;
-
-    // Swaps — preserve counts. D' = D - 2*(a - b).
-    for (let i = 0; i < t1.length; i++) {
-      if (locked.has(t1[i].id)) continue;
-      const a = scoreOf(t1[i]);
-      for (let j = 0; j < t2.length; j++) {
-        if (locked.has(t2[j].id)) continue;
-        const b = scoreOf(t2[j]);
-        const newAbs = Math.abs(s1 - s2 - 2 * (a - b));
-        if (newAbs < bestAbs) {
-          bestAbs = newAbs;
-          bestOp = { type: "swap", i, j };
-        }
-      }
+  const split = () => {
+    const sides: [player[], player[]] = [[], []];
+    let perType = 0;
+    let overall = 0;
+    for (const group of groups) {
+      if (group.length === 0) continue;
+      const gap = sides[0].length - sides[1].length;
+      const extraToTeam1 = gap === 0 ? random() < 0.5 : gap < 0;
+      const half = group.length / 2;
+      const size1 = extraToTeam1 ? Math.ceil(half) : Math.floor(half);
+      const sums = [0, 0];
+      shuffled(group, random).forEach(({ p, strength }, i) => {
+        const side = i < size1 ? 0 : 1;
+        sides[side].push(p);
+        sums[side] += strength;
+      });
+      // Averages, so that having the odd one out isn't a lead in itself.
+      const size2 = group.length - size1;
+      const lead =
+        size1 && size2 ? (sums[0] / size1 - sums[1] / size2) * half : 0;
+      perType += Math.abs(lead);
+      overall += lead;
     }
+    return { sides, unfairness: perType + Math.abs(overall) };
+  };
 
-    // One-way moves — only from the strictly larger team (keeps |count1-count2| <= 1).
-    if (t1.length > t2.length) {
-      for (let i = 0; i < t1.length; i++) {
-        if (locked.has(t1[i].id)) continue;
-        const a = scoreOf(t1[i]);
-        const newAbs = Math.abs(s1 - s2 - 2 * a); // move team1 -> team2
-        if (newAbs < bestAbs) {
-          bestAbs = newAbs;
-          bestOp = { type: "move", from: 1, i };
-        }
-      }
-    } else if (t2.length > t1.length) {
-      for (let j = 0; j < t2.length; j++) {
-        if (locked.has(t2[j].id)) continue;
-        const b = scoreOf(t2[j]);
-        const newAbs = Math.abs(s1 - s2 + 2 * b); // move team2 -> team1
-        if (newAbs < bestAbs) {
-          bestAbs = newAbs;
-          bestOp = { type: "move", from: 2, i: j };
-        }
-      }
-    }
-
-    if (!bestOp || bestAbs >= currentAbs - BALANCE_EPSILON) break;
-
-    if (bestOp.type === "swap") {
-      const a = t1[bestOp.i];
-      const b = t2[bestOp.j];
-      const aScore = scoreOf(a);
-      const bScore = scoreOf(b);
-      t1[bestOp.i] = b;
-      t2[bestOp.j] = a;
-      s1 += bScore - aScore;
-      s2 += aScore - bScore;
-    } else if (bestOp.from === 1) {
-      const [a] = t1.splice(bestOp.i, 1);
-      const aScore = scoreOf(a);
-      t2.push(a);
-      s1 -= aScore;
-      s2 += aScore;
-    } else {
-      const [b] = t2.splice(bestOp.i, 1);
-      const bScore = scoreOf(b);
-      t1.push(b);
-      s1 += bScore;
-      s2 -= bScore;
-    }
-    moves++;
-  }
-
-  return { team1: t1, team2: t2, moves };
-};
-
-export type RandomBalanceResult = {
-  team1: player[];
-  team2: player[];
-  changed: boolean;
-};
-
-export type RandomBalanceOptions = {
-  attempts?: number; // how many random splits to sample
-  slackPct?: number; // pick randomly among splits within this % of the fairest
-  tightenAbovePct?: number; // if even the fairest split is this far from 50, refine it deterministically
-  random?: () => number;
+  const tries = Array.from({ length: TRIES }, split);
+  const allowed = tries.filter(({ sides: [a, b] }) => {
+    if (a.length === b.length) return true;
+    const smaller = a.length < b.length ? a : b;
+    return !smaller.some((p) => p.id === inBiggerTeam);
+  });
+  const splits = allowed.length > 0 ? allowed : tries;
+  const now = pairingKey(team1Players, team2Players);
+  const fresh = splits.filter((s) => pairingKey(...s.sides) !== now);
+  const options = fresh.length > 0 ? fresh : splits;
+  const fairest = Math.min(...options.map((s) => s.unfairness));
+  const pool = options.filter((s) => s.unfairness <= fairest + SLACK);
+  // Of a few picked at random, take the one that mixes the teams up the most.
+  const inTeam1 = new Set(team1Players.map((p) => p.id));
+  const unchanged = ([side]: [player[], player[]]) => {
+    const kept =
+      side.filter((p) => inTeam1.has(p.id)).length +
+      (all.length - inTeam1.size) -
+      side.filter((p) => !inTeam1.has(p.id)).length;
+    return Math.max(kept, all.length - kept); // swapped sides are no change
+  };
+  const [team1, team2] = Array.from(
+    { length: 3 },
+    () => pool[Math.floor(random() * pool.length)].sides,
+  ).reduce((a, b) => (unchanged(b) < unchanged(a) ? b : a));
+  return { team1, team2 };
 };
 
 /**
- * Produces a *random* split of the two teams' players that is still close to a
- * 50/50 strength balance. Unlike `balanceTeams` (which deterministically funnels
- * to a single optimum), this samples many random splits and picks one at random
- * from among the fairest — so each call yields a different combination while
- * staying balanced.
- *
- * Team sizes are preserved and locked players (already batted/bowled) stay on
- * their current side. Only if every random split is badly skewed does it fall
- * back to nudging the fairest one with the deterministic optimizer.
+ * Team 1's share of the strength on the balance bar, 0 to 1. Each player counts
+ * by their place among both teams' players of their own type, and a team's
+ * strength is what its players add up to. Two equally good teams are level, and
+ * an extra player shows as a small lead.
  */
-export const balanceTeamsRandom = (
+export const teamShare = (
   team1Players: player[],
   team2Players: player[],
-  statsMap: Record<string, PlayerStrengthStats>,
-  lockedIds: string[] = [],
-  options: RandomBalanceOptions = {},
-): RandomBalanceResult => {
-  const attempts = options.attempts ?? 100;
-  const slackPct = options.slackPct ?? 2;
-  const tightenAbovePct = options.tightenAbovePct ?? 6;
-  const rng = options.random ?? Math.random;
-
-  const lockedSet = new Set(lockedIds);
-  const locked1 = team1Players.filter((p) => lockedSet.has(p.id));
-  const locked2 = team2Players.filter((p) => lockedSet.has(p.id));
-  const movable = [...team1Players, ...team2Players].filter(
-    (p) => !lockedSet.has(p.id),
-  );
-
-  const need1 = team1Players.length - locked1.length; // movable slots on team1
-
-  // Not enough free players to make a different split.
-  if (movable.length < 2 || need1 < 0 || need1 > movable.length) {
-    return {
-      team1: [...team1Players],
-      team2: [...team2Players],
-      changed: false,
-    };
+  form: FormMap,
+  nowSeconds: number,
+): number => {
+  const all = [...team1Players, ...team2Players];
+  if (all.length === 0) return 0.5;
+  const inTeam1 = new Set(team1Players.map((p) => p.id));
+  const types = decideTypes(all, form, nowSeconds);
+  let team1 = 0;
+  let total = 0;
+  for (const group of rankedGroups(all, form, types)) {
+    group.forEach((p, place) => {
+      const strength = placeStrength(place, group.length);
+      total += strength;
+      if (inTeam1.has(p.id)) team1 += strength;
+    });
   }
-
-  const shuffle = (arr: player[]): player[] => {
-    const a = [...arr];
-    for (let i = a.length - 1; i > 0; i--) {
-      const j = Math.floor(rng() * (i + 1));
-      [a[i], a[j]] = [a[j], a[i]];
-    }
-    return a;
-  };
-
-  const pctGap = (t1: player[], t2: player[]) => {
-    const { pct1 } = computeBalance(
-      computeTeamStrength(t1, statsMap),
-      computeTeamStrength(t2, statsMap),
-    );
-    return Math.abs(pct1 - 50);
-  };
-
-  type Candidate = { team1: player[]; team2: player[]; d: number };
-  const candidates: Candidate[] = [];
-  for (let i = 0; i < attempts; i++) {
-    const shuffled = shuffle(movable);
-    const team1 = [...locked1, ...shuffled.slice(0, need1)];
-    const team2 = [...locked2, ...shuffled.slice(need1)];
-    candidates.push({ team1, team2, d: pctGap(team1, team2) });
-  }
-
-  const dMin = candidates.reduce((m, c) => Math.min(m, c.d), Infinity);
-  const pool = candidates.filter((c) => c.d <= dMin + slackPct);
-  const pick = pool[Math.floor(rng() * pool.length)];
-
-  // Fairest random split is still skewed (very lopsided roster) — refine it.
-  if (dMin > tightenAbovePct) {
-    const refined = balanceTeams(
-      pick.team1,
-      pick.team2,
-      statsMap,
-      lockedIds,
-    );
-    return { team1: refined.team1, team2: refined.team2, changed: true };
-  }
-
-  return { team1: pick.team1, team2: pick.team2, changed: true };
+  return team1 / total;
 };

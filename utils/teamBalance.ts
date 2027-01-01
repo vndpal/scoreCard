@@ -235,7 +235,8 @@ const pairingKey = (team1: player[], team2: player[]) =>
  * when the total is odd. Of many random splits, those where each type is
  * closest in ranking, and no side gets the better half every time, are kept,
  * and one of them is picked. Each returned player carries the tag their stats
- * call for.
+ * call for. With an odd total, `inBiggerTeam` can name a player who must be in
+ * the team with the extra one.
  */
 export const balanceTeams = (
   team1Players: player[],
@@ -243,6 +244,7 @@ export const balanceTeams = (
   form: FormMap,
   nowSeconds: number,
   random: () => number = Math.random,
+  inBiggerTeam?: string | null,
 ): { team1: player[]; team2: player[] } => {
   const all = [...team1Players, ...team2Players];
   const types = decideTypes(all, form, nowSeconds);
@@ -279,7 +281,13 @@ export const balanceTeams = (
     return { sides, unfairness: perType + Math.abs(overall) };
   };
 
-  const splits = Array.from({ length: TRIES }, split);
+  const tries = Array.from({ length: TRIES }, split);
+  const allowed = tries.filter(({ sides: [a, b] }) => {
+    if (a.length === b.length) return true;
+    const smaller = a.length < b.length ? a : b;
+    return !smaller.some((p) => p.id === inBiggerTeam);
+  });
+  const splits = allowed.length > 0 ? allowed : tries;
   const now = pairingKey(team1Players, team2Players);
   const fresh = splits.filter((s) => pairingKey(...s.sides) !== now);
   const options = fresh.length > 0 ? fresh : splits;

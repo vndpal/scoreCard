@@ -147,6 +147,25 @@ describe("balanceTeams", () => {
     expect(share(["B", "C"], ["A", "D"])).toBeGreaterThan(0.5);
   });
 
+  it("can keep a player in the team with the extra one", () => {
+    for (const n of [3, 5, 7, 13]) {
+      const form = spread(n);
+      const all = Object.keys(form).map((id) => p(id));
+      for (const { id } of all) {
+        const r = balanceTeams(
+          all.slice(0, n / 2),
+          all.slice(n / 2),
+          form,
+          NOW,
+          Math.random,
+          id,
+        );
+        const bigger = r.team1.length > r.team2.length ? r.team1 : r.team2;
+        expect(ids(bigger)).toContain(id);
+      }
+    }
+  });
+
   it("splits each type evenly, give or take one", () => {
     const form = spread(16);
     const all = Object.keys(form).map((id) => p(id));

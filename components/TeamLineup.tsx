@@ -84,7 +84,7 @@ const PALETTE = {
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
-/** Who was saved as the common player of these two teams. Only a label. */
+/** Who was saved as the common player of these two teams. */
 const savedCommonId = (
   mappings: TeamPlayerMapping[],
   ...teams: (team | undefined)[]
@@ -1122,6 +1122,8 @@ const TeamLineUp: React.FC = () => {
       team2Players,
       form,
       nowSeconds(),
+      Math.random,
+      commonId, // so that New match can move them to either team
     );
     correctTags([...result.team1, ...result.team2]);
     setIsShuffling(true);

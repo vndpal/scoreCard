@@ -1,6 +1,6 @@
 import { getPlayerRole } from "@/constants/playerRoles";
 import { player, PlayerRole } from "@/types/player";
-import type { playerMatchStats } from "@/types/playerMatchStats";
+import type { playerStats } from "@/types/playerStats";
 
 /** A player's totals over their own last matches. */
 export type PlayerForm = {
@@ -34,7 +34,19 @@ const num = (v: unknown) =>
 
 /** Each player's totals over the last 100 matches they were picked for. */
 export const buildForm = (
-  history: Pick<playerMatchStats, "playerMatchStats" | "timestamp">[],
+  history: {
+    timestamp: number;
+    playerMatchStats: Pick<
+      playerStats,
+      | "playerId"
+      | "runs"
+      | "ballsFaced"
+      | "wickets"
+      | "overs"
+      | "ballsBowled"
+      | "runsConceded"
+    >[];
+  }[],
 ): FormMap => {
   const form: FormMap = {};
   const newestFirst = [...history].sort(

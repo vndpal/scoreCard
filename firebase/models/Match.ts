@@ -71,14 +71,15 @@ export class Match implements Omit<match, "team1score" | "team2score"> {
     return data ? new Match(matchId, data) : null;
   }
 
-  static async getLatestMatch(clubId: string): Promise<match | null> {
+  static async getLatestMatch(clubId: string, fromCache = false): Promise<match | null> {
     const latestMatch = await firestoreService.getLatest<
       match & { id: string }
     >(
       COLLECTION_NAME,
       [{ field: "clubId", operator: "==", value: clubId }],
       "startDateTime",
-      "desc"
+      "desc",
+      fromCache
     );
     return latestMatch ? { ...latestMatch, matchId: latestMatch.id } : null;
   }

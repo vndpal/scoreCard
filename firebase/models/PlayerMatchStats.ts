@@ -24,7 +24,7 @@ export class PlayerMatchStats implements playerMatchStats {
     return new PlayerMatchStats(data);
   }
 
-  static async getByMatchId(matchId: string): Promise<playerMatchStats | null> {
+  static async getByMatchId(matchId: string, fromCache = false): Promise<playerMatchStats | null> {
     if (!matchId) {
       return null;
     }
@@ -37,7 +37,10 @@ export class PlayerMatchStats implements playerMatchStats {
           operator: "==",
           value: matchId,
         },
-      ]
+      ],
+      undefined,
+      undefined,
+      fromCache
     );
     const res = data.length > 0 ? { ...data[0], id: data[0].id } : null;
     return res;
@@ -52,16 +55,6 @@ export class PlayerMatchStats implements playerMatchStats {
         [{ field: "clubId", operator: "==", value: clubId }]
       );
     return { stats: rows, fromCache };
-  }
-
-  static async getAllFromClubCache(
-    clubId: string
-  ): Promise<playerMatchStats[]> {
-    return firestoreService.getFromCache<playerMatchStats>(COLLECTION_NAME, {
-      field: "clubId",
-      operator: "==",
-      value: clubId,
-    });
   }
 
   /** At most 30 ids, Firestore's limit for one query. */

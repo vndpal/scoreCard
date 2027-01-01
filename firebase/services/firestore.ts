@@ -148,7 +148,8 @@ export const firestoreService = {
     collectionName: string,
     filters: { field: string; operator: WhereFilterOp; value: any }[],
     orderByField?: string,
-    direction?: "asc" | "desc"
+    direction?: "asc" | "desc",
+    fromCache = false
   ): Promise<T[]> => {
     let q: any = collection(db, collectionName);
     filters.forEach(({ field, operator, value }) => {
@@ -157,7 +158,7 @@ export const firestoreService = {
     if (orderByField) {
       q = query(q, orderBy(orderByField, direction));
     }
-    const querySnapshot = await getDocs(q);
+    const querySnapshot = await (fromCache ? getDocsFromCache(q) : getDocs(q));
     return querySnapshot.docs.map(
       (doc) => ({ id: doc.id, ...(doc.data() as any) } as T)
     );
@@ -167,7 +168,8 @@ export const firestoreService = {
     collectionName: string,
     filters: { field: string; operator: WhereFilterOp; value: any }[],
     orderByField: string,
-    direction: "asc" | "desc"
+    direction: "asc" | "desc",
+    fromCache = false
   ): Promise<T | null> => {
     const q = query(
       collection(db, collectionName),
@@ -178,7 +180,9 @@ export const firestoreService = {
       limit(1)
     );
     try {
-      const querySnapshot = await getDocs(q);
+      const querySnapshot = await (fromCache
+        ? getDocsFromCache(q)
+        : getDocs(q));
 
       if (querySnapshot.empty) {
         return null;

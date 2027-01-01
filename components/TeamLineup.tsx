@@ -41,7 +41,16 @@ import {
   isExtraPlayer,
   markCommonPlayer,
 } from "@/utils/commonPlayer";
-import { loadClubMatchHistory } from "@/utils/clubMatchHistory";
+import {
+  loadClubMatchHistory,
+  loadSavedClubMatchHistory,
+} from "@/utils/clubMatchHistory";
+import {
+  TeamSetup,
+  loadSavedTeamSetup,
+  loadTeamSetup,
+  sameTeams,
+} from "@/utils/teamSetup";
 import { team } from "@/types/team";
 import teams from "@/interfaces/teams";
 import { playerStats } from "@/types/playerStats";
@@ -590,8 +599,15 @@ const TeamLineUp: React.FC = () => {
   const [pickerFor, setPickerFor] = useState<TeamSlot | null>(null);
   const [teamSelectionVisible, setTeamSelectionVisible] = useState(false);
   const [loader, setLoader] = useState(false);
+  /** True until what is shown has been checked against the server. */
+  const [refreshing, setRefreshing] = useState(true);
+  const touched = useRef(false);
   const [isShuffling, setIsShuffling] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const markChanged = () => {
+    touched.current = true;
+    setHasUnsavedChanges(true);
+  };
   const [toast, setToast] = useState<string | null>(null);
   const [undoState, setUndoState] = useState<{
     playerId: string;
@@ -668,26 +684,119 @@ const TeamLineUp: React.FC = () => {
     });
   };
 
-  // Past matches, for Balance and its bar. Loaded apart from the rest so that
-  // the screen doesn't wait for them.
+  // Past matches, for Balance and its bar. The bar starts from the copy saved on
+  // the phone; Balance waits for the latest matches.
   const formRequest = useRef(0);
-  const loadForm = async () => {
+  const loadForm = async (after?: Promise<unknown>) => {
     const request = ++formRequest.current;
+    const isStale = () => request !== formRequest.current;
     setFormLoading(true);
-    let next: FormMap | null = null;
+    const saved = await loadSavedClubMatchHistory(club.id);
+    if (isStale()) return;
+    if (saved) setForm(buildForm(saved));
+    await after;
     try {
-      next = buildForm(await loadClubMatchHistory(club.id));
+      const history = await loadClubMatchHistory(club.id);
+      if (isStale()) return;
+      setForm(buildForm(history));
     } catch (e) {
       console.log("couldn't load past matches", e);
+      if (isStale()) return;
+      if (!saved) {
+        setForm(null);
+        showToast("Couldn't load past matches");
+      }
     }
-    if (request !== formRequest.current) return;
-    setForm(next);
     setFormLoading(false);
-    if (!next) showToast("Couldn't load past matches");
   };
+
+  const applyLive = ({ lastMatch, liveStats }: TeamSetup) => {
+    setCurrentMatchPlayerStats(liveStats ?? []);
+    setActivePlayerIds(
+      (liveStats ?? [])
+        .filter(
+          (x) =>
+            x.ballsBowled > 0 ||
+            x.overs > 0 ||
+            x.extras > 0 ||
+            x.runs > 0 ||
+            x.ballsFaced > 0 ||
+            x.isOut === true ||
+            x.retired === true,
+        )
+        .map((x) => x.playerId),
+    );
+    setCurrentMatchId(liveStats && lastMatch ? lastMatch.id : "");
+  };
+
+  const applySetup = (setup: TeamSetup) => {
+    const { players, mappings, teams: clubTeams, lastMatch } = setup;
+    setAllPlayers(players);
+    setPlayerStatsMap(setup.careerStats);
+    applyLive(setup);
+    if (mappings.length < 2 || clubTeams.length < 2 || players.length === 0) {
+      setAvailablePlayers(players);
+      return;
+    }
+    const [first, second] = [
+      lastMatch?.team1 ?? mappings[0].team,
+      lastMatch?.team2 ?? mappings[1].team,
+    ].map((initials) => clubTeams.find((t) => t.teamInitials === initials));
+    const playersOf = (t?: team) => {
+      const ids = mappings
+        .find((m) => m.team === t?.teamInitials)
+        ?.players.map((x) => x.id);
+      return players.filter((p) => ids?.includes(p.id));
+    };
+    setTeam1(first);
+    setTeam2(second);
+    setTeam1Players(playersOf(first));
+    setTeam2Players(playersOf(second));
+    setCommonId(savedCommonId(mappings, first, second));
+    const taken = new Set(mappings.flatMap((m) => m.players.map((x) => x.id)));
+    setAvailablePlayers(players.filter((p) => !taken.has(p.id)));
+  };
+
+  // Shows what the phone has saved straight away, then refreshes it. Changes
+  // made in between are kept, unless the teams were changed on another phone.
+  const loadSetup = async (isStale: () => boolean) => {
+    setLoader(true);
+    setRefreshing(true);
+    touched.current = false;
+    try {
+      const saved = await loadSavedTeamSetup(club.id);
+      if (isStale()) return;
+      if (saved) {
+        applySetup(saved);
+        setLoader(false);
+      }
+      const fresh = await loadTeamSetup(club.id);
+      if (isStale()) return;
+      if (!saved || !touched.current) {
+        if (JSON.stringify(saved) !== JSON.stringify(fresh)) applySetup(fresh);
+      } else if (sameTeams(saved, fresh)) {
+        applyLive(fresh);
+      } else {
+        applySetup(fresh);
+        setHasUnsavedChanges(false);
+        showToast("Teams were changed on another phone");
+      }
+    } catch (e) {
+      console.log("couldn't refresh team setup", e);
+    } finally {
+      if (!isStale()) {
+        setLoader(false);
+        setRefreshing(false);
+      }
+    }
+  };
+
   useEffect(() => {
-    loadForm();
+    let stale = false;
+    // After the screen's own data, so that it isn't held up.
+    loadForm(loadSetup(() => stale));
     return () => {
+      stale = true;
       formRequest.current++;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -695,128 +804,16 @@ const TeamLineUp: React.FC = () => {
 
   useEffect(() => {
     (async () => {
-      setLoader(true);
       try {
-        const teamPlayersMapping = await TeamPlayerMapping.getAllFromClub(
-          club.id,
+        const cRaw = await AsyncStorage.getItem(
+          STORAGE_ITEMS.TEAM_SELECTION_CAPTAINS,
         );
-        const playersFromStorage: player[] = await Player.getAllFromClub(
-          club.id,
-        );
-        if (playersFromStorage && playersFromStorage.length > 0) {
-          playersFromStorage.sort((a, b) => a.name.localeCompare(b.name));
-          setAllPlayers(playersFromStorage);
-        }
-
-        try {
-          const careerStats = await PlayerCareerStats.getAllFromClub(club.id);
-          const map: Record<string, { sr: number; eco: number }> = {};
-          for (const cs of careerStats || []) {
-            map[cs.playerId] = {
-              sr: cs.strikeRate ?? 0,
-              eco: cs.bowlingEconomy ?? 0,
-            };
-          }
-          setPlayerStatsMap(map);
-        } catch (e) {
-          // career stats are optional for display; ignore failures
-        }
-        const teamsFromStorage: team[] = await Team.getAllByClubId(club.id);
-        let lastMatchTeam1: string | undefined;
-        let lastMatchTeam2: string | undefined;
-
-        const lastMatch = await Match.getLatestMatch(club.id);
-        if (lastMatch) {
-          lastMatchTeam1 = lastMatch.team1;
-          lastMatchTeam2 = lastMatch.team2;
-        } else if (teamPlayersMapping && teamPlayersMapping.length >= 2) {
-          lastMatchTeam1 = teamPlayersMapping[0].team;
-          lastMatchTeam2 = teamPlayersMapping[1].team;
-        }
-
-        if (lastMatch && lastMatch.status === "live") {
-          const playerStatsResult = await PlayerMatchStats.getByMatchId(
-            lastMatch.matchId,
-          );
-          if (playerStatsResult) {
-            const matchStats = playerStatsResult.playerMatchStats;
-            setCurrentMatchPlayerStats(matchStats);
-            const playedPlayers = matchStats
-              .filter(
-                (x) =>
-                  x.ballsBowled > 0 ||
-                  x.overs > 0 ||
-                  x.extras > 0 ||
-                  x.runs > 0 ||
-                  x.ballsFaced > 0 ||
-                  x.isOut === true ||
-                  x.retired === true,
-              )
-              .map((x) => x.playerId);
-            setActivePlayerIds(playedPlayers);
-            setCurrentMatchId(lastMatch.matchId);
-          }
-        }
-
-        if (
-          teamPlayersMapping.length >= 2 &&
-          teamsFromStorage &&
-          teamsFromStorage.length > 1 &&
-          playersFromStorage &&
-          playersFromStorage.length > 0
-        ) {
-          const localTeam1 = teamsFromStorage.find(
-            (t) => t.teamInitials === lastMatchTeam1,
-          );
-          const localTeam2 = teamsFromStorage.find(
-            (t) => t.teamInitials === lastMatchTeam2,
-          );
-          setTeam1(localTeam1);
-          setTeam2(localTeam2);
-
-          const t1Players = playersFromStorage.filter((p) =>
-            teamPlayersMapping
-              .find((m) => m.team === localTeam1?.teamInitials)
-              ?.players.map((x) => x.id)
-              .includes(p.id),
-          );
-          const t2Players = playersFromStorage.filter((p) =>
-            teamPlayersMapping
-              .find((m) => m.team === localTeam2?.teamInitials)
-              ?.players.map((x) => x.id)
-              .includes(p.id),
-          );
-          setTeam1Players(t1Players);
-          setTeam2Players(t2Players);
-          setCommonId(
-            savedCommonId(teamPlayersMapping, localTeam1, localTeam2),
-          );
-          setAvailablePlayers(
-            playersFromStorage.filter(
-              (p) =>
-                !teamPlayersMapping.some((m) =>
-                  m.players.map((x) => x.id).includes(p.id),
-                ),
-            ),
-          );
-        } else if (playersFromStorage && playersFromStorage.length > 0) {
-          setAvailablePlayers(playersFromStorage);
-        }
-
-        // Hydrate captains
-        try {
-          const cRaw = await AsyncStorage.getItem(
-            STORAGE_ITEMS.TEAM_SELECTION_CAPTAINS,
-          );
-          const captainsAll: Record<string, Record<string, string>> = cRaw
-            ? JSON.parse(cRaw)
-            : {};
-          setCaptains(captainsAll[club.id] || {});
-        } catch {
-          // ignore
-        }
-      } finally {
-        setLoader(false);
+        const captainsAll: Record<string, Record<string, string>> = cRaw
+          ? JSON.parse(cRaw)
+          : {};
+        setCaptains(captainsAll[club.id] || {});
+      } catch {
+        // ignore
       }
     })();
   }, [club.id]);
@@ -846,7 +843,7 @@ const TeamLineUp: React.FC = () => {
     );
     return () => backHandler.remove();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasUnsavedChanges, team1, team2, team1Players, team2Players, commonId]);
+  }, [hasUnsavedChanges, team1, team2, team1Players, team2Players, commonId, refreshing]);
 
   useEffect(() => {
     return () => {
@@ -906,7 +903,7 @@ const TeamLineUp: React.FC = () => {
       showToast("Player has already played — can't remove");
       return;
     }
-    setHasUnsavedChanges(true);
+    markChanged();
     const wasCaptain = captains[t.teamInitials] === playerId;
     if (wasCaptain) {
       const next = { ...captains };
@@ -962,7 +959,7 @@ const TeamLineUp: React.FC = () => {
       setPickerFor(null);
       return;
     }
-    setHasUnsavedChanges(true);
+    markChanged();
     setPlayersForSlot(slot, [...current, ...toAdd]);
     setAvailablePlayers(availablePlayers.filter((p) => !ids.includes(p.id)));
     setPickerFor(null);
@@ -1030,7 +1027,7 @@ const TeamLineUp: React.FC = () => {
       [...allPlayers, newPlayer].sort((a, b) => a.name.localeCompare(b.name)),
     );
     setPlayersForSlot(slot, [...playersForSlot(slot), newPlayer]);
-    setHasUnsavedChanges(true);
+    markChanged();
     showToast(`Added ${trimmed} to ${t.teamName}`);
   };
 
@@ -1060,11 +1057,12 @@ const TeamLineUp: React.FC = () => {
       return;
     }
     setCommonId(isCommon ? null : playerId);
-    setHasUnsavedChanges(true);
+    markChanged();
     showToast(`${name} is ${isCommon ? "no longer" : "now"} common`);
   };
 
   const setPlayerRole = (playerId: string, role: PlayerRole) => {
+    touched.current = true;
     updatePlayerInState(playerId, { role });
     const playerName =
       allPlayers.find((p) => p.id === playerId)?.name || "Player";
@@ -1087,7 +1085,7 @@ const TeamLineUp: React.FC = () => {
     const toPlayers = playersForSlot(toSlot);
     const moving = fromPlayers.find((p) => p.id === playerId);
     if (!moving) return;
-    setHasUnsavedChanges(true);
+    markChanged();
     setPlayersForSlot(
       fromSlot,
       fromPlayers.filter((p) => p.id !== playerId),
@@ -1125,7 +1123,7 @@ const TeamLineUp: React.FC = () => {
         "Balance needs them to compare players, so the teams were not changed. Check your connection and try again.",
         [
           { text: "Cancel", style: "cancel" },
-          { text: "Try again", onPress: loadForm },
+          { text: "Try again", onPress: () => loadForm() },
         ],
       );
       return;
@@ -1140,7 +1138,7 @@ const TeamLineUp: React.FC = () => {
     );
     correctTags([...result.team1, ...result.team2]);
     setIsShuffling(true);
-    setHasUnsavedChanges(true);
+    markChanged();
     setTimeout(() => {
       setTeam1Players(result.team1);
       setTeam2Players(result.team2);
@@ -1160,11 +1158,17 @@ const TeamLineUp: React.FC = () => {
   };
 
   const teamSelectionSubmit = async (values: teams) => {
+    touched.current = true;
     setLoader(true);
     setTeam1(values.team1);
     setTeam2(values.team2);
-    const teamPlayersMapping = await TeamPlayerMapping.getAllFromClub(club.id);
-    const playersFromStorage: player[] = await Player.getAllFromClub(club.id);
+    const [teamPlayersMapping, playersFromStorage]: [
+      TeamPlayerMapping[],
+      player[],
+    ] = await Promise.all([
+      TeamPlayerMapping.getAllFromClub(club.id),
+      Player.getAllFromClub(club.id),
+    ]);
     setTeam1Players(
       playersFromStorage.filter((p) =>
         teamPlayersMapping
@@ -1197,6 +1201,10 @@ const TeamLineUp: React.FC = () => {
 
   const saveTeams = async () => {
     if (!team1 || !team2) return;
+    if (refreshing) {
+      showToast("Still updating, try again in a moment");
+      return;
+    }
     if (Math.abs(team1Players.length - team2Players.length) > 1) {
       Alert.alert("Teams should have equal or one player difference");
       return;
@@ -1221,16 +1229,18 @@ const TeamLineUp: React.FC = () => {
       return;
     }
 
-    await TeamPlayerMapping.createOrUpdate(
-      team1.teamInitials,
-      club.id,
-      markCommonPlayer(team1Players, commonId),
-    );
-    await TeamPlayerMapping.createOrUpdate(
-      team2.teamInitials,
-      club.id,
-      markCommonPlayer(team2Players, commonId),
-    );
+    await Promise.all([
+      TeamPlayerMapping.createOrUpdate(
+        team1.teamInitials,
+        club.id,
+        markCommonPlayer(team1Players, commonId),
+      ),
+      TeamPlayerMapping.createOrUpdate(
+        team2.teamInitials,
+        club.id,
+        markCommonPlayer(team2Players, commonId),
+      ),
+    ]);
 
     if (currentMatchId !== "") {
       let updatedLiveMatchPlayerStats: playerStats[] = currentMatchPlayerStats;
@@ -1294,7 +1304,7 @@ const TeamLineUp: React.FC = () => {
   };
 
   const totalPlayers = team1Players.length + team2Players.length;
-  const startMatchDisabled = !team1 || !team2;
+  const startMatchDisabled = !team1 || !team2 || refreshing;
 
   const sortPlayers = (players: player[]): player[] => {
     const roleRank: Record<PlayerRole, number> = { BAT: 0, BOWL: 1 };
@@ -1530,7 +1540,9 @@ const TeamLineUp: React.FC = () => {
                 startMatchDisabled && styles.disabled,
               ]}
             >
-              <Text style={styles.primaryText}>Save Teams · Start Match</Text>
+              <Text style={styles.primaryText}>
+                {refreshing ? "Updating…" : "Save Teams · Start Match"}
+              </Text>
             </TouchableOpacity>
           </View>
         )}
